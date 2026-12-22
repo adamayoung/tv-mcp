@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EpgStore } from '../../src/epg/store.js';
 import { createLogger } from '../../src/util/logger.js';
 import { fakeEpg, GENERATED_AT } from '../fakeEpg.js';
+import { tooManyRequests } from '../fakeTmdb.js';
 import { audits, connect, expectNoSecrets, NOW, textOf } from './harness.js';
 
 type Json = Record<string, unknown>;
@@ -128,6 +129,38 @@ describe('whats_on', () => {
     expect(result.isError).toBeFalsy();
     expect(data.at).toBe('2026-12-10T18:00:00+00:00');
     expect(data.until).toBe('2026-12-10T23:00:00+00:00');
+  });
+
+  it('shows what is on now for "tonight" once the evening has started', async () => {
+    const { call } = await setup(Date.parse('2026-12-09T21:30:00Z'));
+    const { data } = await call('whats_on', { at: 'tonight', channels: ['Film4'] });
+    expect(data.at).toBe('2026-12-09T21:30:00+00:00');
+    expect(rows(data).map((a) => a.title)).toEqual(['Stillwater']);
+  });
+
+  it('reads a weekday in `until` as the one after `at`', async () => {
+    // Asked on a Thursday: `at` is next Wednesday, so "thursday" is the day after, not today.
+    const { call } = await setup(Date.parse('2026-12-03T12:00:00Z'));
+    const { result, data } = await call('whats_on', {
+      at: 'wednesday 20:00',
+      until: 'thursday 01:00',
+    });
+    expect(result.isError).toBeFalsy();
+    expect(data.at).toBe('2026-12-09T20:00:00+00:00');
+    expect(data.until).toBe('2026-12-10T01:00:00+00:00');
+    const same = await call('whats_on', { at: 'wednesday 20:00', until: 'wednesday 23:00' });
+    expect(same.data.until).toBe('2026-12-09T23:00:00+00:00');
+    const before = await call('whats_on', { at: 'wednesday 20:00', until: 'wednesday 19:00' });
+    expect(before.text).toMatch(/must be a time after `at`/);
+  });
+
+  it('treats empty channels and genres as no filter', async () => {
+    const { call } = await setup();
+    const args = { at: '18:00', until: '23:59' };
+    const plain = await call('whats_on', args);
+    expect(plain.data.total).toBeGreaterThan(0);
+    const empty = await call('whats_on', { ...args, channels: [], genres: [] });
+    expect(empty.data).toEqual(plain.data);
   });
 
   it('pages results', async () => {
@@ -277,6 +310,55 @@ describe('whats_on', () => {
     expect(rows(plain.data)[0]).not.toHaveProperty('description');
     const detailed = await call('whats_on', { channels: ['101'], details: true });
     expect(rows(detailed.data)[0]?.description).toMatch(/^33\/80\. Martin and Martel/);
+  });
+});
+
+describe('images when TMDb is failing', () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** Every matched title in the busy window, answering with `body()`. */
+  async function failing(body: () => unknown) {
+    const client = await setup();
+    const args = { at: '06:00', until: '23:59', limit: 100 };
+    const first = await client.call('whats_on', args);
+    const titles = new Set(
+      rows(first.data).flatMap((r) => {
+        const match = r.tmdb as { id: number; type: string } | undefined;
+        return match === undefined ? [] : [`GET /3/${match.type}/${match.id}`];
+      }),
+    );
+    expect(titles.size).toBeGreaterThan(12);
+    for (const key of titles) client.tmdb.state.fixtures.set(key, body);
+    client.tmdb.state.requests.length = 0;
+    client.lines.length = 0;
+    return { ...client, args, total: first.data.total };
+  }
+
+  it.each([
+    ['an upstream failure', () => new Response('{}', { status: 503 }), 6],
+    ['a refused token', () => new Response('{}', { status: 401 }), 6],
+    ['a rate limit (each retried once)', tooManyRequests, 12],
+  ])('stops looking titles up after %s', async (_name, body, most) => {
+    const { call, args, total, tmdb, lines } = await failing(body);
+    const { result, data } = await call('whats_on', args);
+    expect(result.isError).toBeFalsy();
+    expect(data.total).toBe(total);
+    expect(tmdb.state.requests.length).toBeLessThanOrEqual(most);
+    expectNoSecrets([...lines, JSON.stringify(result)]);
+  });
+
+  it('answers without images when TMDb hangs', async () => {
+    const hang = () => new Response(new ReadableStream({}));
+    const { call, args, total, tmdb, lines } = await failing(hang);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const answer = call('whats_on', args);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const { result, data } = await answer;
+    expect(result.isError).toBeFalsy();
+    expect(data.total).toBe(total);
+    expect(data.images).toMatchObject({ base: 'https://image.tmdb.org/t/p/' });
+    expect(tmdb.state.requests).toHaveLength(6);
+    expect(audits(lines)[0]?.details).toMatchObject({ tmdbCalls: 6 });
   });
 });
 
