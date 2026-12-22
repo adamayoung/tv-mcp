@@ -273,6 +273,89 @@ describe('OAuth sign-in with TMDb v4 approval', () => {
     expect(s.tmdb.state.bodies.map((b) => b.path)).not.toContain('/4/auth/access_token');
   });
 
+  it("ends the sign-in when the approving user's browser isn't the one that started it", async () => {
+    // Someone not on the allow list starts a sign-in and sends the TMDb link to someone who is.
+    const s = setup();
+    const attacker = await start(s);
+    s.tmdb.approve();
+    // The user approves, and TMDb sends their browser (which has no cookie) to the callback.
+    expect((await callback(s, attacker.callback, '')).status).toBe(403);
+    // The attacker's browser can't finish what the user approved.
+    const back = await callback(s, attacker.callback, attacker.cookie);
+    expect(back.status).toBe(403);
+    expect(back.headers.location).toBeUndefined();
+    expect(s.tmdb.state.bodies.map((b) => b.path)).not.toContain('/4/auth/access_token');
+  });
+
+  it('ends the sign-in even when the approving browser is rate limited', async () => {
+    const s = setup();
+    const attacker = await start(s);
+    const forged = `${BASE}/login/callback/forged`;
+    const from = (ip: string, url: string, cookie: string) =>
+      callback(s, url, cookie).set('X-Forwarded-For', ip);
+    for (let i = 0; i < 3; i += 1) await from('192.0.2.1', forged, '');
+    s.tmdb.approve();
+    expect((await from('192.0.2.1', attacker.callback, '')).status).toBe(429);
+    const back = await from('192.0.2.2', attacker.callback, attacker.cookie);
+    expect(back.status).toBe(403);
+    expect(back.headers.location).toBeUndefined();
+  });
+
+  it("can't be polled until the user approves: a callback works once", async () => {
+    const s = setup();
+    const started = await start(s);
+    expect((await callback(s, started.callback, started.cookie)).status).toBe(403);
+    s.tmdb.approve();
+    const back = await callback(s, started.callback, started.cookie);
+    expect(back.status).toBe(403);
+    expect(back.headers.location).toBeUndefined();
+  });
+
+  it('limits how often one IP can start a sign-in, so TMDb is not flooded', async () => {
+    const s = setup();
+    const { page } = await start(s);
+    const press = () =>
+      request(s.app)
+        .post('/login')
+        .type('form')
+        .send({ request: hidden(page.text, 'request') });
+    let last = await press();
+    for (let i = 0; i < 40; i += 1) last = await press();
+    expect(last.status).toBe(429);
+    expect(last.headers['retry-after']).toBeDefined();
+    expect(last.text).toContain('Too many attempts');
+    expect(s.tmdb.tmdb.state.requests.length).toBeLessThanOrEqual(30);
+  });
+
+  it('returns a long state unchanged, and refuses one too long to carry', async () => {
+    const s = setup();
+    const client = (await register(s.app)).body.client_id as string;
+    const authorize = (state: string) =>
+      request(s.app)
+        .get('/authorize')
+        .query(authorizeQuery(client, pkce().challenge, { state }));
+
+    const longest = 's'.repeat(1024);
+    const page = await authorize(longest);
+    expect(page.status).toBe(200);
+    await request(s.app)
+      .post('/login')
+      .type('form')
+      .send({ request: hidden(page.text, 'request') })
+      .then(async (login) => {
+        const sent = s.tmdb.state.bodies.at(-1)?.body as { redirect_to: string };
+        s.tmdb.approve();
+        const back = await callback(s, sent.redirect_to, cookies(login));
+        expect(new URL(back.headers.location as string).searchParams.get('state')).toBe(longest);
+      });
+
+    // Cutting it short would fail the client's own state check after the user had approved.
+    const refused = await authorize(`${longest}s`);
+    expect(refused.status).toBe(302);
+    const location = new URL(refused.headers.location as string);
+    expect(location.searchParams.get('error')).toBe('invalid_request');
+  });
+
   it('says TMDb is unavailable when it is down, at either step', async () => {
     const s = setup();
     s.tmdb.state.down = true;

@@ -25,8 +25,9 @@
 #   5. creates the GitHub "production" environment (main branch only) and sets the repo
 #      secrets and variables the Deploy workflow reads
 #
-# Safe to re-run. A re-run keeps the image CI last deployed, and keeps ALLOWED_USERS and
-# OAUTH_REDIRECT_URIS when they aren't set in the environment. Once the custom domain is bound
+# Safe to re-run. A re-run keeps the image CI last deployed, and keeps ALLOWED_USERS,
+# OAUTH_REDIRECT_URIS and the bound CUSTOM_DOMAIN when they aren't set in the environment (set
+# CUSTOM_DOMAIN= to go back to the azurewebsites.net address). Once the custom domain is bound
 # (infra/custom-domain.sh), re-run it to switch PUBLIC_URL and the uptime test to the domain.
 set -euo pipefail
 
@@ -34,7 +35,6 @@ set -euo pipefail
 RESOURCE_GROUP="${RESOURCE_GROUP:-rg-tv-mcp}"
 APP_REG_NAME="${APP_REG_NAME:-tv-mcp-github-deploy}"
 GH_ENVIRONMENT="${GH_ENVIRONMENT:-production}"
-CUSTOM_DOMAIN="${CUSTOM_DOMAIN:-}"
 REPO="${REPO:-$(git remote get-url origin | sed -E 's#\.git$##; s#^.*github\.com[:/]##')}"
 SECRET_NAME="oauth-token-key"
 TMDB_SECRET="tmdb-access-token"
@@ -99,7 +99,7 @@ fi
 
 # Keep what's live on a re-run.
 APP_NAME="$(az webapp list -g "$RESOURCE_GROUP" --query '[0].name' -o tsv 2>/dev/null || true)"
-params=("planId=$PLAN_ID" "deployerObjectId=$ME" "githubPrincipalId=$SP_ID" "customDomain=$CUSTOM_DOMAIN")
+params=("planId=$PLAN_ID" "deployerObjectId=$ME" "githubPrincipalId=$SP_ID")
 BOUND=false
 if [[ -n "$APP_NAME" ]]; then
   params+=("appName=$APP_NAME")
@@ -108,6 +108,9 @@ if [[ -n "$APP_NAME" ]]; then
   setting() { az webapp config appsettings list -g "$RESOURCE_GROUP" -n "$APP_NAME" --query "[?name=='$1'].value | [0]" -o tsv; }
   ALLOWED_USERS="${ALLOWED_USERS-$(setting ALLOWED_USERS)}"
   OAUTH_REDIRECT_URIS="${OAUTH_REDIRECT_URIS-$(setting OAUTH_REDIRECT_URIS)}"
+  # Without this, a re-run that only rotates a secret would take the live domain off the server.
+  CUSTOM_DOMAIN="${CUSTOM_DOMAIN-$(az webapp config hostname list -g "$RESOURCE_GROUP" --webapp-name "$APP_NAME" \
+    --query "[?sslState=='SniEnabled' && !ends_with(name, '.azurewebsites.net')].name | [0]" -o tsv)}"
   if [[ -n "$CUSTOM_DOMAIN" && -n "$(az webapp config hostname list -g "$RESOURCE_GROUP" --webapp-name "$APP_NAME" \
        --query "[?name=='$CUSTOM_DOMAIN' && sslState=='SniEnabled'].name" -o tsv)" ]]; then
     BOUND=true
@@ -120,7 +123,8 @@ fi
   echo "set ALLOWED_USERS to your TMDb v4 account id (24 hex characters; the sign-in page shows it)" >&2
   exit 1
 }
-params+=("customDomainBound=$BOUND" "allowedUsers=$ALLOWED_USERS" "oauthRedirectUris=${OAUTH_REDIRECT_URIS:-}")
+CUSTOM_DOMAIN="${CUSTOM_DOMAIN:-}"
+params+=("customDomain=$CUSTOM_DOMAIN" "customDomainBound=$BOUND" "allowedUsers=$ALLOWED_USERS" "oauthRedirectUris=${OAUTH_REDIRECT_URIS:-}")
 # The uptime alert waits for a deployed app, so a fresh setup doesn't email about a container
 # that hasn't been pushed yet. ENABLE_ALERT=1 forces it on.
 if [[ -n "${ALERT_EMAIL:-}" && ( -n "$APP_NAME" || "${ENABLE_ALERT:-}" == "1" ) ]]; then
@@ -173,7 +177,14 @@ if [[ -n "${TMDB_ACCESS_TOKEN:-}" ]] || ! az keyvault secret show --vault-name "
 else
   echo "==> $TMDB_SECRET already exists (set TMDB_ACCESS_TOKEN to replace it)"
 fi
-[[ "${RESTART:-}" != "1" ]] || az webapp restart -g "$RESOURCE_GROUP" -n "$APP_NAME" -o none
+if [[ "${RESTART:-}" == "1" ]]; then
+  # App Service caches Key Vault values for up to 24 hours: ask for the new ones, then restart.
+  SITE_ID="$(az webapp show -g "$RESOURCE_GROUP" -n "$APP_NAME" --query id -o tsv)"
+  az rest --method post -o none \
+    --url "https://management.azure.com$SITE_ID/config/configreferences/appsettings/refresh?api-version=2022-03-01" \
+    || echo "warning: couldn't refresh the Key Vault references; the app may use the old secret for up to 24 hours" >&2
+  az webapp restart -g "$RESOURCE_GROUP" -n "$APP_NAME" -o none
+fi
 
 echo "==> GitHub environment $GH_ENVIRONMENT (main branch only) and Actions settings"
 gh api -X PUT "repos/$REPO/environments/$GH_ENVIRONMENT" --input - >/dev/null <<EOT
