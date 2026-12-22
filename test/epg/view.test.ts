@@ -130,6 +130,29 @@ describe('genreFilter', () => {
     expect(genreFilter(['Comedy'])(undefined)).toBe(false);
   });
 
+  it.each([
+    ['a programme tagged Kids', ['Kids', 'Comedy'], undefined, true],
+    ['Bluey', ['Animation', 'Comedy', 'Family', 'Kids'], 'U', true],
+    ['a family film', ['Family', 'Comedy'], 'PG', true],
+    ['an uncertificated cartoon', ['Animation', 'Action & Adventure'], undefined, true],
+    ['Regular Show', ['Animation', 'Comedy'], 'PG', true],
+    ['The Simpsons', ['Animation', 'Comedy'], '12', false],
+    ['Family Guy', ['Animation', 'Comedy'], '15', false],
+    ['South Park', ['Animation', 'Comedy'], '18', false],
+    ['an uncertificated cartoon comedy', ['Animation', 'Comedy'], undefined, false],
+    ['Young Sheldon', ['Comedy', 'Family'], '15', false],
+    ['a drama', ['Drama'], 'U', false],
+  ])('Kids: %s', (_, genres, certification, expected) => {
+    for (const wanted of ['Kids', 'children', 10762]) {
+      expect(genreFilter([wanted])(genres, certification)).toBe(expected);
+    }
+  });
+
+  it('still finds every cartoon under Animation', () => {
+    expect(genreFilter(['Animation'])(['Animation', 'Comedy'], '18')).toBe(true);
+    expect(genreFilter(['Kids', 'Animation'])(['Animation', 'Comedy'], '18')).toBe(true);
+  });
+
   it('rejects unknown genres', () => {
     const error = errorOf(() => genreFilter(['Sportsball']));
     expect(isEpgError(error, 'invalid')).toBe(true);
@@ -166,6 +189,16 @@ describe('nameMatches (list_channels query)', () => {
     ['BBC One EMidHD', 'emid', true],
     ['5 HD', '5star', false],
     ['Film4 HD', 'film', true],
+    ['BBC One EMidHD', 'BBC 1', true],
+    ['BBC Two HD', 'BBC2', true],
+    ['BBC R1', 'BBC 1', false],
+    ['BBC Two HD', 'BBC 1', false],
+    ['5 HD', 'Channel 5', true],
+    ['BBC R5L', 'Channel 5', false],
+    ['SkyDocmntrsHD', 'Sky Documentaries', true],
+    ["SkySp F'ball HD", 'Sky Sports Football', true],
+    ['SkySp Golf HD', 'Sky Sports Football', false],
+    ['Together', 'Together TV', true],
   ])('%s matches "%s": %s', (name, query, expected) => {
     expect(nameMatches(name, query)).toBe(expected);
   });
@@ -195,6 +228,103 @@ describe('tvAirings', () => {
     );
     expect(found).toHaveLength(all.length);
     expect(found.every((f) => f.channel.number === '951')).toBe(true);
+  });
+});
+
+/** A one-region view with these channels and no listings: [name, ...numbers]. */
+function lineUp(...channels: [name: string, ...numbers: string[]][]): EpgView {
+  const regions = [{ bouquet: 4101, subBouquet: 20 }];
+  return new EpgView({
+    generatedAt: '2026-12-09T09:46:07Z',
+    dates: ['20261211'],
+    regions: { regions: [{ bouquet: 4101, subBouquet: 20, name: 'East Midlands', isHD: true }] },
+    channels: {
+      channels: channels.map(([name, ...numbers], i) => ({
+        sid: String(i + 1),
+        name,
+        type: numbers[0]?.startsWith('0') === true ? 'radio' : 'tv',
+        channelNumbers: numbers.map((channelNumber) => ({ channelNumber, regions })),
+      })),
+    },
+    days: new Map(),
+  });
+}
+
+describe('channel names as people say them', () => {
+  // Sky's names and numbers in East Midlands HD, December 2026.
+  const v = lineUp(
+    ['BBC One EMidHD', '101'],
+    ['BBC Two HD', '102'],
+    ['5 HD', '105'],
+    ['Sky Atlantic HD', '108'],
+    ['SkyDocmntrsHD', '114'],
+    ['BBC Three HD', '115'],
+    ['BBC Four HD', '116'],
+    ['Discovery HD', '125'],
+    ['4seven', '137'],
+    ['Together', '170'],
+    ['TalkingPictures', '324'],
+    ['SkySpMainEvHD', '401'],
+    ['SkySp PL HD', '402'],
+    ["SkySp F'ball HD", '403'],
+    ['SkySp+ HD', '404'],
+    ['Racing TV HD', '424'],
+    ['GB News HD', '512'],
+    ['SkyDocumntrs', '814'],
+    ['BBC One Lon HD', '951'],
+    ['BBC R1', '0101'],
+    ['BBC R2', '0102'],
+    ['BBC R4', '0104'],
+  );
+  const find = (input: string) => v.channel(v.region('East Midlands HD'), input).name;
+
+  it.each([
+    ['BBC 1', 'BBC One EMidHD'],
+    ['BBC1', 'BBC One EMidHD'],
+    ['bbc1 hd', 'BBC One EMidHD'],
+    ['BBC 1 London', 'BBC One Lon HD'],
+    ['BBC 2', 'BBC Two HD'],
+    ['BBC 3', 'BBC Three HD'],
+    ['BBC4', 'BBC Four HD'],
+    ['BBC Radio 1', 'BBC R1'],
+    ['BBC Radio Four', 'BBC R4'],
+    ['Channel Five', '5 HD'],
+    ['Sky Documentaries', 'SkyDocmntrsHD'],
+    ['Sky Sports Football', "SkySp F'ball HD"],
+    ['Sky Sports Premier League', 'SkySp PL HD'],
+    ['Sky Sports Plus', 'SkySp+ HD'],
+    ['Together TV', 'Together'],
+    ['Talking Pictures TV', 'TalkingPictures'],
+    ['Discovery Channel', 'Discovery HD'],
+    ['Racing TV', 'Racing TV HD'],
+  ])('%s -> %s', (input, name) => {
+    expect(find(input)).toBe(name);
+  });
+
+  it.each(['BBC Too', 'Sky Sports Action', 'Sky Max', 'GB TV', 'Four'])(
+    'still refuses "%s"',
+    (input) => {
+      expect(
+        isEpgError(
+          errorOf(() => find(input)),
+          'invalid',
+        ),
+      ).toBe(true);
+    },
+  );
+});
+
+describe('a channel with two numbers in one region', () => {
+  it('is listed once, at the lower number, and answers to both', () => {
+    for (const numbers of [
+      ['130', '830'],
+      ['830', '130'],
+    ]) {
+      const v = lineUp(['Challenge', ...numbers]);
+      const region = v.region('East Midlands HD');
+      expect(v.channels(region).map((c) => c.number)).toEqual(['130']);
+      expect(v.channel(region, '830')).toMatchObject({ name: 'Challenge', number: '130' });
+    }
   });
 });
 
@@ -250,6 +380,16 @@ describe('films split around a filler', () => {
       p('A Film', H + 300, 2 * H, { description: 'Same.' }),
     ]);
     expect(v.schedule('9')).toHaveLength(1);
+  });
+
+  it('leaves back-to-back showings with nothing between them alone', () => {
+    const news = { description: 'The latest news.' };
+    const v = synthetic([
+      p('Sky News Today', 0, H, news),
+      p('Sky News Today', H, 2 * H, news),
+      p('Sky News Today', 2 * H, 3 * H, news),
+    ]);
+    expect(v.schedule('9').map((x) => (x.start - base) / H)).toEqual([0, 1, 2]);
   });
 
   it('leaves back-to-back episodes and long gaps alone', () => {

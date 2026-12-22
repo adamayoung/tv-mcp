@@ -299,7 +299,7 @@ export const liveTvTools: ToolModule = {
           const inGenres = genres === undefined ? () => true : genreFilter(genres);
           const wanted = (p: Programme) =>
             (input.kind === 'any' || (input.kind === 'film' ? isFilm(p) : isEpisode(p))) &&
-            inGenres(p.genres);
+            inGenres(p.genres, p.certification);
 
           const atSeconds = Math.floor(at / 1000);
           type Row = Airing & { next?: { title: string; start: string } };

@@ -46,7 +46,7 @@ export class EpgView {
   readonly #sidMaps = new Map<string, Map<string, RegionChannel>>();
   readonly #regions = new Map<string, Region>();
   readonly #channelsByRegion = new Map<string, RegionChannel[]>();
-  /** Per region: the kept variant for each hidden one, by `sid:<sid>` and `number:<number>`. */
+  /** Per region: the kept entry for each hidden variant or second number, by `sid:<sid>` and `number:<number>`. */
   readonly #variants = new Map<string, Map<string, RegionChannel>>();
   readonly #bySid = new Map<string, Programme[]>();
   readonly #byTmdb = new Map<string, Programme[]>();
@@ -69,6 +69,7 @@ export class EpgView {
       });
     }
 
+    const secondNumbers = new Map<string, { sid: string; number: string }[]>();
     for (const channel of data.channels.channels) {
       for (const numbering of channel.channelNumbers) {
         for (const ref of numbering.regions) {
@@ -83,7 +84,8 @@ export class EpgView {
           }
           let list = this.#channelsByRegion.get(key);
           if (list === undefined) this.#channelsByRegion.set(key, (list = []));
-          const existing = list.findIndex((c) => c.sid === channel.sid);
+          const index = list.findIndex((c) => c.sid === channel.sid);
+          const existing = list[index];
           const entry: RegionChannel = {
             sid: channel.sid,
             name: channel.name,
@@ -91,10 +93,14 @@ export class EpgView {
             type: channel.type,
             hd: channel.isHD ?? false,
           };
-          // A channel with two numbers in one region is listed once, at its lower number.
-          if (existing < 0) list.push(entry);
-          else if (compareNumbers(entry.number, list[existing]?.number ?? '') < 0) {
-            list[existing] = entry;
+          // A channel with two numbers in one region is listed once, at its lower number. The
+          // other number still resolves (see #variants).
+          if (existing === undefined) list.push(entry);
+          else {
+            const lower = compareNumbers(entry.number, existing.number) < 0;
+            if (lower) list[index] = entry;
+            const { sid, number } = lower ? existing : entry;
+            push(secondNumbers, key, { sid, number });
           }
         }
       }
@@ -147,12 +153,14 @@ export class EpgView {
         hidden.set(`sid:${c.sid}`, kept);
         hidden.set(`number:${c.number}`, kept);
       }
+      const shown = list.filter((c) => !hidden.has(`sid:${c.sid}`));
+      for (const { sid, number } of secondNumbers.get(key) ?? []) {
+        const kept = hidden.get(`sid:${sid}`) ?? shown.find((c) => c.sid === sid);
+        if (kept !== undefined) hidden.set(`number:${number}`, kept);
+      }
       if (hidden.size === 0) continue;
       this.#variants.set(key, hidden);
-      this.#channelsByRegion.set(
-        key,
-        list.filter((c) => !hidden.has(`sid:${c.sid}`)),
-      );
+      this.#channelsByRegion.set(key, shown);
     }
   }
 
@@ -231,7 +239,10 @@ export class EpgView {
    * A channel in the region by number ("101", radio "0101") or name: ignoring case, punctuation
    * and "HD" ("sky news" -> "Sky News HD"), then by prefix ("BBC One" -> "BBC One EMidHD"), then
    * as Sky's abbreviation ("Sky Sports Main Event" -> "SkySpMainEvHD", "Sky Sports Premier
-   * League" -> "SkySp PL HD"). At each step TV wins over radio, then the lowest number.
+   * League" -> "SkySp PL HD"). Failing those, the same with the name put Sky's way ("BBC 1" ->
+   * "BBC One"), then without a closing "TV" or "Channel" ("Together TV" -> "Together"), then as a
+   * name with letters left out ("Sky Documentaries" -> "SkyDocmntrsHD"). At each step TV wins
+   * over radio, then the lowest number.
    */
   channel(region: Region, input: string): RegionChannel {
     const text = input.trim();
@@ -251,22 +262,29 @@ export class EpgView {
     }
     // TV before radio across every step, so "Gold" finds U&Gold HD before Gold Radio.
     const pools = [list.filter((c) => c.type === 'tv'), list.filter((c) => c.type !== 'tv')];
-    let match: RegionChannel | undefined;
+    // Each round is tried on TV, then on radio, before the next.
+    const rounds: ((name: string) => boolean)[][] = [];
     for (const query of queryVariants(text)) {
       const wanted = compact(query);
       const words = nameTokens(query);
-      for (const pool of pools) {
-        match =
-          (wanted === ''
-            ? undefined
-            : (pool.find((c) => channelKeys(c.name).includes(wanted)) ??
-              pool.find((c) => channelKeys(c.name).some((key) => key.startsWith(wanted))))) ??
-          (words.length < 2 ? undefined : pool.find((c) => abbreviates(nameTokens(c.name), words)));
-        if (match !== undefined) break;
-      }
-      if (match !== undefined) break;
+      rounds.push([
+        (name) => wanted !== '' && channelKeys(name).includes(wanted),
+        (name) => wanted !== '' && channelKeys(name).some((key) => key.startsWith(wanted)),
+        (name) => words.length >= 2 && abbreviates(nameTokens(name), words),
+      ]);
     }
-    if (match !== undefined) return match;
+    const short = withoutSuffix(text);
+    rounds.push([(name) => channelKeys(name).includes(short)]);
+    const words = nameTokens(text);
+    rounds.push([(name) => contracts(nameTokens(name), words)]);
+    for (const round of rounds) {
+      for (const pool of pools) {
+        for (const matches of round) {
+          const match = pool.find((c) => matches(c.name));
+          if (match !== undefined) return match;
+        }
+      }
+    }
     const names = closest(
       text,
       list.map((c) => c.name),
@@ -414,7 +432,8 @@ function joinSplits(list: readonly Programme[]): Programme[] {
         j += 1;
       }
       const next = list[j];
-      if (next === undefined || next.start - end > MAX_SPLIT_GAP || next.start < end) break;
+      // With no gap there was no filler: these are separate showings (hourly news, teleshopping).
+      if (next === undefined || next.start - end > MAX_SPLIT_GAP || next.start <= end) break;
       // Only fillers in between: everything fits inside the gap.
       const between = list.slice(i + 1, j);
       if (!between.every((p) => p.start >= end && p.end <= next.start)) break;
@@ -459,33 +478,62 @@ export function compact(name: string): string {
 
 /**
  * A list_channels filter: the compact query inside the name ("bbc one", "film"), or two or more
- * query words that the name's leading words abbreviate ("sky sports" -> "SkySp PL HD").
+ * query words that the name's leading words shorten ("sky sports" -> "SkySp PL HD"). The query
+ * put Sky's way ("BBC 1" -> "BBC One", "Channel 5" -> "5") has to start the name.
  */
 export function nameMatches(name: string, query: string): boolean {
+  const keys = channelKeys(name);
   const wanted = compact(query);
-  if (wanted !== '' && channelKeys(name).some((key) => key.includes(wanted))) return true;
-  const words = nameTokens(query);
-  if (words.length < 2) return false;
+  if (wanted !== '' && keys.some((key) => key.includes(wanted))) return true;
+  if (keys.includes(withoutSuffix(query))) return true;
   const tokens = nameTokens(name);
-  for (let n = 1; n <= tokens.length; n += 1) {
-    if (abbreviates(tokens.slice(0, n), words)) return true;
-  }
-  return false;
+  return queryVariants(query).some((variant) => {
+    const start = compact(variant);
+    if (start !== '' && keys.some((key) => key.startsWith(start))) return true;
+    const words = nameTokens(variant);
+    if (words.length < 2) return false;
+    return tokens.some((_, i) => {
+      const leading = tokens.slice(0, i + 1);
+      return abbreviates(leading, words) || contracts(leading, words);
+    });
+  });
 }
 
 /** A channel name's match keys: compact, and without UKTV's "U&" ("U&Dave HD" -> "dave"). */
 function channelKeys(name: string): string[] {
   const key = compact(name);
-  return key.startsWith('uand') ? [key, key.slice(4)] : [key];
+  return (key.startsWith('uand') ? [key, key.slice(4)] : [key]).filter((k) => k !== '');
 }
 
-/** What people call channels that Sky names otherwise: "Channel 5" is "5", Sky Cinema drops "Cinema". */
+const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five'];
+
+/**
+ * What people call channels that Sky names otherwise, the name as given first: "BBC 1" is "BBC
+ * One", "Film Four" is "Film 4", "Channel 5" is "5", and Sky Cinema drops "Cinema".
+ */
 function queryVariants(text: string): string[] {
+  // The "PL" of "SkySp PL HD" would pass for "plus", so this one goes by "SkySp+" alone.
+  if (/^sky sports plus$/i.test(text)) return ['Sky Sports+'];
   const variants = [text];
-  const channel = /^channel\s*(\d)$/i.exec(text);
+  const inWords = text.replace(
+    /^bbc\s*([1-4])\b/i,
+    (_, digit: string) => `BBC ${NUMBER_WORDS[Number(digit) - 1] ?? digit}`,
+  );
+  if (inWords !== text) variants.push(inWords);
+  const inDigits = text.replace(
+    /(\w\s+)(one|two|three|four|five)\b/i,
+    (_, before: string, word: string) => `${before}${NUMBER_WORDS.indexOf(word.toLowerCase()) + 1}`,
+  );
+  if (inDigits !== text) variants.push(inDigits);
+  const channel = /^channel\s*(\d)$/i.exec(inDigits);
   if (channel?.[1] !== undefined && channel[1] !== '4') variants.push(channel[1]);
   if (/^sky cinema /i.test(text)) variants.push(text.replace(/^sky cinema /i, 'Sky '));
   return variants;
+}
+
+/** The compact name without the "TV" or "Channel" that Sky leaves off: "Together TV" -> "together". */
+function withoutSuffix(text: string): string {
+  return compact(text.replace(/\s+(?:tv|channel)$/i, ''));
 }
 
 /**
@@ -519,6 +567,30 @@ export function abbreviates(name: readonly string[], query: readonly string[]): 
     return false;
   };
   return name.length > 0 && step(0, 0);
+}
+
+/**
+ * True when the channel name is the query with letters left out, its words perhaps run together:
+ * "SkyDocmntrsHD" for "Sky Documentaries", "SkySp F'ball HD" for "Sky Sports Football". Every
+ * query word must keep its first letter. Looser than `abbreviates`, so try that first.
+ */
+export function contracts(name: readonly string[], query: readonly string[]): boolean {
+  const letters = name.join('');
+  const step = (at: number, q: number): boolean => {
+    const word = query[q];
+    if (word === undefined) return at === letters.length;
+    if (letters[at] !== word[0]) return false;
+    // Take letters for this word while they follow in order; the next word may start at any point.
+    let from = 0;
+    for (let i = at; i < letters.length; i += 1) {
+      const found = word.indexOf(letters[i] ?? '', from);
+      if (found < 0) return false;
+      from = found + 1;
+      if (step(i + 1, q + 1)) return true;
+    }
+    return false;
+  };
+  return query.length >= 2 && step(0, 0);
 }
 
 /** Up to `count` candidates closest to `query`: prefix, then substring, then edit distance. */

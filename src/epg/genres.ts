@@ -46,19 +46,35 @@ const ALIASES: Record<string, string[]> = {
   'action and adventure': ['action', 'adventure'],
   war: ['war and politics'],
   'war and politics': ['war'],
-  kids: ['family', 'animation'],
-  children: ['kids', 'family', 'animation'],
+  children: ['kids'],
 };
+
+/** GB certificates that rule a programme out for children. */
+const NOT_FOR_KIDS = new Set(['12', '12A', '15', '18', 'R18']);
+
+/**
+ * Children's programmes that aren't tagged Kids: family ones, and cartoons. TMDb tags The
+ * Simpsons and South Park just as it tags children's cartoons (Animation, Comedy), so a cartoon
+ * comedy needs a U or PG. That leaves out a few real children's shows with no certificate
+ * (Clarence), which beats listing adult ones as Kids.
+ */
+function suitsKids(genres: readonly string[], certification: string | undefined): boolean {
+  if (certification !== undefined && NOT_FOR_KIDS.has(certification)) return false;
+  if (genres.includes('family')) return true;
+  return (
+    genres.includes('animation') && (certification !== undefined || !genres.includes('comedy'))
+  );
+}
 
 const KNOWN = new Set(Object.values(GENRES).map(normalise));
 
 /**
- * A predicate over a programme's genres for the requested names or ids. Unknown genres are an
- * `invalid` error listing the known names.
+ * A predicate over a programme's genres (and GB certificate, which Kids goes by) for the
+ * requested names or ids. Unknown genres are an `invalid` error listing the known names.
  */
 export function genreFilter(
   requested: readonly (string | number)[],
-): (genres: readonly string[] | undefined) => boolean {
+): (genres: readonly string[] | undefined, certification?: string) => boolean {
   const wanted = new Set<string>();
   for (const entry of requested) {
     const name =
@@ -73,5 +89,10 @@ export function genreFilter(
     wanted.add(key);
     for (const alias of ALIASES[key] ?? []) wanted.add(alias);
   }
-  return (genres) => genres?.some((genre) => wanted.has(normalise(genre))) ?? false;
+  return (genres, certification) => {
+    const tags = (genres ?? []).map(normalise);
+    return (
+      tags.some((tag) => wanted.has(tag)) || (wanted.has('kids') && suitsKids(tags, certification))
+    );
+  };
 }

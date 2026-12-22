@@ -24,6 +24,9 @@ in `adamayoung/popcorn-epg`, not worked around here.
 
 - Sky names are short and regional: "BBC One EMidHD", "BBC One Lon HD", "SkySpMainEvHD",
   "SkySp PL HD", "U&Dave HD", "5 HD".
+- People say "BBC 1", "Sky Documentaries" and "Together TV" where Sky has "BBC One EMidHD",
+  "SkyDocmntrsHD" and "Together". `EpgView.channel` tries the closest reading first and the
+  loosest (letters left out) last.
 - The same channel can have SD and HD entries (Film4 855, Film4 HD 313), with the same
   listings. `EpgView` keeps one per region: one with listings, then HD, then the lowest
   number. Names match ignoring case, punctuation and a trailing "HD"/"UHD"; "+" counts, so
@@ -41,7 +44,10 @@ in `adamayoung/popcorn-epg`, not worked around here.
   Chipmunks:" + "...Chipwrecked"). Stitching them back together is **upstream**.
 - Sky splits some films around a 5-minute filler (Spy Game 21:00-21:56, filler, 22:01-23:50).
   `joinSplits` in `view.ts` joins parts with the same title and episode and the same film id
-  (or the same description), when the gap is 10 minutes or less.
+  (or the same description), when there is a gap of 10 minutes or less. With no gap they are
+  separate showings (hourly Sky News, teleshopping) and stay apart.
+- TMDb tags adult cartoons (The Simpsons, South Park) just like children's ones: Animation and
+  Comedy, no Kids. So the Kids filter also goes by the certificate (`genres.ts`).
 - Odd metadata exists, such as a boxing event as "season 2026, episode 568" (**upstream**).
 
 **TMDb matching** (**upstream**)
