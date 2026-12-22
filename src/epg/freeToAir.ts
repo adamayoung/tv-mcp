@@ -4,7 +4,7 @@ import { compact } from './view.js';
  * UK free-to-air (Freeview) TV channels, as people name them. Edit freely: a name matches a Sky
  * channel whose compact name (case, punctuation, "HD" and UKTV's "U&" removed) starts with it,
  * so "BBC One" covers "BBC One EMidHD" and every regional BBC One, and "5" covers 5 HD, 5USA,
- * 5STAR and 5ACTION. Names that match nothing in a region are ignored.
+ * 5STAR and 5ACTION. Where Sky shortens the name itself, use Sky's ("BBC Parl"). Names that match nothing in a region are ignored.
  */
 export const FREE_TO_AIR_CHANNELS: readonly string[] = [
   // BBC
@@ -13,7 +13,7 @@ export const FREE_TO_AIR_CHANNELS: readonly string[] = [
   'BBC Three',
   'BBC Four',
   'BBC News',
-  'BBC Parliament',
+  'BBC Parl',
   'BBC Scotland',
   'BBC Alba',
   'CBBC',
@@ -44,19 +44,21 @@ export const FREE_TO_AIR_CHANNELS: readonly string[] = [
   'Really',
   'DMAX',
   'Food Network',
-  'HGTV',
+  'Food Netwrk', // the +1
+  'TLC', // took HGTV's place in January 2026
   // News and others
   'Sky News',
   'Sky Arts',
   'GB News',
-  'Pick',
+  'Sky Mix', // was Pick until October 2023
   'Challenge',
   'Talking Pictures',
   'Legend',
   'Great!',
+  'G! Mystery', // Great! Mystery+1
   'Blaze',
   'PBS America',
-  'Together TV',
+  'Together',
   'That’s TV',
 ];
 
