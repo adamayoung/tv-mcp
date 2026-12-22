@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { EpgStore } from '../../src/epg/store.js';
+import { describe, expect, it, vi } from 'vitest';
+import { EpgStore, type EpgStoreOptions } from '../../src/epg/store.js';
 import { isEpgError } from '../../src/epg/types.js';
 import { createLogger } from '../../src/util/logger.js';
 import { fakeEpg, GENERATED_AT } from '../fakeEpg.js';
@@ -13,7 +13,7 @@ const FULL_SYNC = [
   'GET /schedules/20261210.json',
 ];
 
-function setup() {
+function setup(options: Partial<EpgStoreOptions> = {}) {
   const epg = fakeEpg();
   const clock = { now: NOW };
   const lines: string[] = [];
@@ -22,8 +22,33 @@ function setup() {
     logger: createLogger({ level: 'debug', sink: (line) => lines.push(line) }),
     defaultTvRegion: 'East Midlands HD',
     now: () => clock.now,
+    ...options,
   });
-  return { epg, clock, lines, store };
+  /** Start the sync that is due, let it finish in the background, and read the result. */
+  const refresh = async () => {
+    const finished = () =>
+      lines.filter((line) => /"epg (synced|unchanged|sync failed)"/.test(line));
+    const before = finished().length;
+    await store.view();
+    await vi.waitFor(() => expect(finished().length).toBeGreaterThan(before));
+    return store.view();
+  };
+  return { epg, clock, lines, store, refresh };
+}
+
+/** A fetch that never answers `path`, only failing when its own timeout fires. */
+function hangOn(path: string, inner: typeof fetch): { fetch: typeof fetch; on: boolean } {
+  const state = {
+    on: true,
+    fetch: ((input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (!state.on || url.pathname !== path) return inner(input, init);
+      return new Promise((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('timed out')));
+      });
+    }) as typeof fetch,
+  };
+  return state;
 }
 
 describe('EpgStore sync', () => {
@@ -53,26 +78,26 @@ describe('EpgStore sync', () => {
   });
 
   it('checks the manifest at most every 10 minutes, with If-None-Match', async () => {
-    const { epg, store, clock } = setup();
+    const { epg, store, clock, refresh } = setup();
     const first = await store.view();
     clock.now += 9 * 60_000;
     await store.view();
     expect(epg.state.requests).toHaveLength(5);
 
     clock.now += 60_000;
-    const again = await store.view();
+    const again = await refresh();
     expect(epg.state.requests.slice(5)).toEqual(['GET /manifest.json (if-none-match)']);
     expect(again).toBe(first);
   });
 
   it('fetches only the files whose hash changed, with their ETag', async () => {
-    const { epg, store, clock } = setup();
+    const { epg, store, clock, refresh } = setup();
     await store.view();
     const day = epg.state.files.get('schedules/20261210.json') ?? '';
     epg.state.files.set('schedules/20261210.json', `${day}\n`);
     epg.state.generatedAt = '2026-12-09T21:46:07Z';
     clock.now += 10 * 60_000;
-    const view = await store.view();
+    const view = await refresh();
     expect(epg.state.requests.slice(5)).toEqual([
       'GET /manifest.json (if-none-match)',
       'GET /schedules/20261210.json (if-none-match)',
@@ -81,11 +106,11 @@ describe('EpgStore sync', () => {
   });
 
   it('keeps a file the host answers 304 for, even when its hash changed', async () => {
-    const { epg, store, clock } = setup();
+    const { epg, store, clock, refresh } = setup();
     const first = await store.view();
     epg.state.hashSalt = 'x';
     clock.now += 10 * 60_000;
-    const view = await store.view();
+    const view = await refresh();
     expect(epg.state.requests.slice(5)).toEqual([
       'GET /manifest.json (if-none-match)',
       'GET /regions.json (if-none-match)',
@@ -97,13 +122,13 @@ describe('EpgStore sync', () => {
   });
 
   it('drops days the manifest no longer lists and fetches new ones', async () => {
-    const { epg, store, clock } = setup();
+    const { epg, store, clock, refresh } = setup();
     await store.view();
     const day = epg.state.files.get('schedules/20261210.json') ?? '';
     epg.state.files.set('schedules/20261211.json', day.replace('"20261210"', '"20261211"'));
     epg.state.dates = ['20261210', '20261211'];
     clock.now += 10 * 60_000;
-    const view = await store.view();
+    const view = await refresh();
     expect(view.dates).toEqual(['20261210', '20261211']);
     expect(epg.state.requests.slice(5)).toEqual([
       'GET /manifest.json (if-none-match)',
@@ -115,35 +140,60 @@ describe('EpgStore sync', () => {
   });
 
   it('keeps the last good data, marked stale, when a sync fails', async () => {
-    const { epg, store, clock, lines } = setup();
+    const { epg, store, clock, refresh, lines } = setup();
     const first = await store.view();
     epg.state.files.set('channels.json', (epg.state.files.get('channels.json') ?? '') + ' ');
     epg.state.failing.add('channels.json');
     clock.now += 10 * 60_000;
-    const view = await store.view();
+    const view = await refresh();
     expect(view).toBe(first);
     expect(view.stale).toBe(true);
     expect(lines.some((line) => line.includes('epg sync failed'))).toBe(true);
 
     epg.state.failing.clear();
     clock.now += 10 * 60_000;
-    expect((await store.view()).stale).toBe(false);
+    expect((await refresh()).stale).toBe(false);
   });
 
   it('never shows half a sync', async () => {
-    const { epg, store, clock } = setup();
+    const { epg, store, clock, refresh } = setup();
     await store.view();
     epg.state.files.set('regions.json', (epg.state.files.get('regions.json') ?? '') + ' ');
     epg.state.files.set('schedules/20261210.json', '{"date":"20261210","channels":[]}');
     epg.state.failing.add('schedules/20261210.json');
     clock.now += 10 * 60_000;
-    const view = await store.view();
+    const view = await refresh();
     expect(view.schedule('3005').length).toBeGreaterThan(30);
     clock.now += 10 * 60_000;
-    // The regions file fetched in the failed sync wasn't kept: it is fetched again.
     epg.state.failing.clear();
-    await store.view();
-    expect(epg.state.requests.filter((r) => r.startsWith('GET /regions.json'))).toHaveLength(3);
+    await refresh();
+    expect(epg.state.requests.filter((r) => r.startsWith('GET /regions.json'))).toHaveLength(2);
+  });
+
+  it('keeps the files a failed first load fetched, and fetches only the rest', async () => {
+    const { epg, store, clock } = setup();
+    epg.state.failing.add('schedules/20261210.json');
+    await expect(store.view()).rejects.toThrow('unavailable');
+    expect(epg.state.requests).toEqual(FULL_SYNC);
+
+    epg.state.failing.clear();
+    clock.now += 60_000;
+    expect((await store.view()).dates).toHaveLength(2);
+    expect(epg.state.requests.slice(5)).toEqual([
+      'GET /manifest.json',
+      'GET /schedules/20261210.json',
+    ]);
+  });
+
+  it('refuses a manifest with no days and keeps the guide it has', async () => {
+    const { epg, store, clock, refresh } = setup();
+    const first = await store.view();
+    epg.state.dates = [];
+    clock.now += 10 * 60_000;
+    const view = await refresh();
+    expect(view).toBe(first);
+    expect(view.dates).toHaveLength(2);
+    expect(view.stale).toBe(true);
   });
 
   it('says unavailable with nothing loaded, and retries after a minute', async () => {
@@ -180,6 +230,75 @@ describe('EpgStore sync', () => {
     epg.state.files.set('regions.json', '{"regions": "nope"}');
     const error: unknown = await store.view().catch((e: unknown) => e);
     expect(isEpgError(error, 'unavailable')).toBe(true);
+  });
+});
+
+describe('EpgStore with a hanging host', () => {
+  it('answers from the held guide while a refresh hangs', async () => {
+    const epg = fakeEpg();
+    const host = hangOn('/manifest.json', epg.fetch);
+    host.on = false;
+    const { store, clock } = setup({ fetch: host.fetch });
+    const first = await store.view();
+    host.on = true;
+    clock.now += 10 * 60_000;
+    const started = performance.now();
+    expect(await store.view()).toBe(first);
+    expect((await store.airingsFor({ id: 616651, type: 'movie' })).airings).not.toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it('waits for a sync, but not for long, when the held guide is hours old', async () => {
+    const epg = fakeEpg();
+    const host = hangOn('/schedules/20261210.json', epg.fetch);
+    host.on = false;
+    const { store, clock } = setup({ fetch: host.fetch, maxWaitMs: 500 });
+    const first = await store.view();
+
+    epg.state.generatedAt = '2026-12-09T21:46:07Z';
+    clock.now += 6 * 60 * 60_000;
+    const fresh = await store.view();
+    expect(fresh.asOf).toBe('2026-12-09T21:46:07Z');
+    expect(fresh).not.toBe(first);
+
+    host.on = true;
+    epg.state.files.set('schedules/20261210.json', '{"date":"20261210","channels":[]}');
+    clock.now += 6 * 60 * 60_000;
+    const old = await store.view();
+    expect(old).toBe(fresh);
+    expect(old.stale).toBe(true);
+  });
+
+  it('gives up on a manifest that hangs well before a day file would', async () => {
+    const epg = fakeEpg();
+    const { store } = setup({
+      fetch: hangOn('/manifest.json', epg.fetch).fetch,
+      manifestTimeoutMs: 20,
+    });
+    await expect(store.view()).rejects.toThrow('unavailable');
+  });
+
+  it('holds streaming answers up only briefly in all while the first load hangs', async () => {
+    const epg = fakeEpg();
+    const { store } = setup({
+      fetch: hangOn('/schedules/20261210.json', epg.fetch).fetch,
+      maxWaitMs: 200,
+    });
+    const airings = () =>
+      store.airingsFor({ id: 616651, type: 'movie' }).catch((error: unknown) => error);
+    const started = performance.now();
+    // One after another, as a page of titles checks them: they share one deadline.
+    for (let i = 0; i < 10; i += 1) expect(isEpgError(await airings(), 'unavailable')).toBe(true);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it('stops a live TV call waiting for ever on a first load', async () => {
+    const epg = fakeEpg();
+    const { store } = setup({
+      fetch: hangOn('/schedules/20261210.json', epg.fetch).fetch,
+      maxFirstLoadWaitMs: 50,
+    });
+    await expect(store.view()).rejects.toThrow('unavailable');
   });
 });
 

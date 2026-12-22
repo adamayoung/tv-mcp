@@ -219,7 +219,7 @@ describe('whats_on', () => {
     const { call, epg, clock } = await setup();
     await call('whats_on');
     epg.state.down = 500;
-    clock.now += 10 * 60_000;
+    clock.now += 6 * 60 * 60_000;
     const { result, data } = await call('whats_on');
     expect(result.isError).toBeFalsy();
     expect(data).toMatchObject({ stale: true, asOf: GENERATED_AT });
