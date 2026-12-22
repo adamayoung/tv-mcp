@@ -1,5 +1,8 @@
 import { londonDate, londonIso } from '../time.js';
 
+/** By `Date.getUTCDay()`. */
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
 /** London's UTC offset at an instant, in ms (0 in winter, 3,600,000 in summer). */
 function offsetAt(ms: number): number {
   const match = /([+-])(\d{2}):(\d{2})$/.exec(londonIso(ms));
@@ -37,9 +40,9 @@ export function isoDate(date: string): string {
 
 /**
  * A time the model asked for: "now", a London clock time today ("21:00", "9pm", "9:30 pm"), a
- * day ("tomorrow", "friday", "tonight" = 18:00, yyyy-MM-dd) with or without a clock time
- * ("tomorrow 9pm", "friday at 20:00"), or an ISO 8601 date-time (London time when it has no
- * offset). Returns ms since epoch, or undefined when the text isn't a time.
+ * day ("tomorrow", "friday", yyyy-MM-dd) with or without a clock time ("tomorrow 9pm", "friday at
+ * 20:00"), "tonight" (18:00, or now once that has passed), or an ISO 8601 date-time (London time
+ * when it has no offset). Returns ms since epoch, or undefined when the text isn't a time.
  */
 export function parseWhen(text: string, now: number): number | undefined {
   const value = text.trim().toLowerCase();
@@ -61,7 +64,9 @@ export function parseWhen(text: string, now: number): number | undefined {
   const date = dayOf(split[1] ?? '', now);
   if (date === undefined) return undefined;
   if (split[2] === undefined) {
-    return split[1] === 'tonight' ? londonTime(...dateParts(date), 18) : londonMidnight(date);
+    return split[1] === 'tonight'
+      ? Math.max(londonTime(...dateParts(date), 18), now)
+      : londonMidnight(date);
   }
   const time = parseClock(split[2]);
   return time === undefined ? undefined : londonTime(...dateParts(date), ...time);
@@ -70,6 +75,11 @@ export function parseWhen(text: string, now: number): number | undefined {
 /** Whether `text` is a bare clock time ("23:00", "11pm"), with no day. */
 export function isClockTime(text: string): boolean {
   return parseClock(text.trim().toLowerCase()) !== undefined;
+}
+
+/** Whether `text` names a weekday, with or without a time ("friday", "Friday, 8pm"). */
+export function startsWithWeekday(text: string): boolean {
+  return WEEKDAYS.includes(/^[a-z]+/.exec(text.trim().toLowerCase())?.[0] ?? '');
 }
 
 /** "21:00", "9pm", "9:30 pm" -> [hour, minute], or undefined. A bare "9" is not a time. */
@@ -106,8 +116,7 @@ function dayOf(value: string, now: number): string | undefined {
   const today = londonDate(now);
   if (value === '' || value === 'today' || value === 'tonight') return today;
   if (value === 'tomorrow') return nextDate(today);
-  const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-  const wanted = days.indexOf(value);
+  const wanted = WEEKDAYS.indexOf(value);
   if (wanted >= 0) {
     let date = today;
     for (let i = 0; i < 7; i += 1) {
