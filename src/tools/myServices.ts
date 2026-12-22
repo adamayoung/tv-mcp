@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isEpgError } from '../epg/types.js';
 import type { ToolContext } from '../mcp/context.js';
 import { id, parse } from '../tmdb/api.js';
+import { isTmdbError, type TmdbError } from '../tmdb/errors.js';
 import { JUSTWATCH_ATTRIBUTION } from '../tmdb/urls.js';
 import { resolveProviders } from './resolve.js';
 import { jsonResult } from './result.js';
@@ -12,7 +13,7 @@ import { cached, type MediaType, type Title, tmdbCalls } from './shared.js';
  * keep only what is watchable on them, plus UK free-to-air TV (src/epg/freeToAir.ts). Ids are
  * TMDb's GB watch providers, checked against /3/watch/providers (movie and tv, GB) on
  * 2026-12-10. One entry can hold several ids: ad tiers, kids profiles and premium tiers are
- * listed separately by TMDb but are the same app. Edit freely.
+ * listed separately by TMDb but are the same app. The service itself comes first. Edit freely.
  */
 export const MY_SERVICES: readonly { name: string; ids: readonly number[] }[] = [
   { name: 'Netflix', ids: [8, 1796, 175] },
@@ -35,6 +36,23 @@ export const MY_SERVICES: readonly { name: string; ids: readonly number[] }[] = 
   { name: 'Tubi', ids: [73] },
   { name: 'YouTube (free)', ids: [235] },
 ];
+
+/**
+ * Service name per provider id, with the other tiers of each service asked for by name: someone
+ * who says "Paramount+" means its ad and premium tiers too. An explicit id, or a tier's own name
+ * ("Paramount Plus Premium"), stays exact.
+ */
+export function withTiers(
+  services: Pick<Awaited<ReturnType<typeof resolveProviders>>, 'providers' | 'byName'>,
+): Map<number, string> {
+  const byId = new Map(services.providers.map((p) => [p.id, p.name]));
+  for (const { id: main, name } of services.providers) {
+    if (!services.byName.has(main)) continue;
+    const tiers = MY_SERVICES.find((service) => service.ids[0] === main)?.ids ?? [];
+    for (const tier of tiers) if (!byId.has(tier)) byId.set(tier, name);
+  }
+  return byId;
+}
 
 /** The inputs trending, recommendations and search share. */
 export const myServicesInputs = {
@@ -96,22 +114,17 @@ export interface ServiceSet {
 export async function serviceSet(
   context: ToolContext,
   input: { my_services: boolean; services?: (string | number)[] | undefined },
-  type: MediaType,
+  type: MediaType | 'all',
   region: string,
 ): Promise<ServiceSet | undefined> {
   if (input.services !== undefined) {
-    const { providers, tmdbCalls: calls } = await resolveProviders(
-      context,
-      input.services,
-      type,
-      region,
-    );
+    const services = await resolveProviders(context, input.services, type, region);
     return {
       mine: false,
-      byId: new Map(providers.map((p) => [p.id, p.name])),
+      byId: withTiers(services),
       freeToAir: false,
-      label: providers.map((p) => p.name),
-      tmdbCalls: calls,
+      label: services.providers.map((p) => p.name),
+      tmdbCalls: services.tmdbCalls,
     };
   }
   if (!input.my_services) return undefined;
@@ -135,17 +148,28 @@ export interface Availability {
 /**
  * Which of the set's services carry each title (one cached watch/providers call per title, a
  * few at a time), and, when free-to-air counts, its next free-to-air airing.
+ *
+ * One title TMDb fails on doesn't lose the rest: it is counted in `unchecked`. A refused token
+ * fails the call, and so do CONCURRENCY failures with no success, so a TMDb outage isn't waited
+ * out title by title.
  */
 export async function availability(
   context: ToolContext,
   titles: readonly Title[],
   set: ServiceSet,
   region: string,
-): Promise<{ found: Map<Title, Availability>; tmdbCalls: number; liveTvUnavailable: boolean }> {
+): Promise<{
+  found: Map<Title, Availability>;
+  tmdbCalls: number;
+  liveTvUnavailable: boolean;
+  unchecked: number;
+}> {
   const found = new Map<Title, Availability>();
   let calls = 0;
   let liveTvUnavailable = false;
-  const check = async (title: Title) => {
+  let checked = 0;
+  let unchecked = 0;
+  const lookUp = async (title: Title) => {
     const result = await cached(
       context,
       'details',
@@ -157,7 +181,28 @@ export async function availability(
         ),
     );
     calls += tmdbCalls(result);
-    const country = result.value.results?.[region];
+    return result.value.results?.[region];
+  };
+  const failed = (error: TmdbError) => {
+    calls += 1;
+    if (error.kind === 'auth') throw error;
+    // TMDb answered: it has no providers for this title.
+    if (error.kind === 'not_found') {
+      checked += 1;
+      return;
+    }
+    unchecked += 1;
+    if (checked === 0 && unchecked >= Math.min(CONCURRENCY, titles.length)) throw error;
+  };
+  const check = async (title: Title) => {
+    let country: Awaited<ReturnType<typeof lookUp>>;
+    try {
+      country = await lookUp(title);
+      checked += 1;
+    } catch (error) {
+      if (!isTmdbError(error)) throw error;
+      failed(error);
+    }
     const on = new Set<string>();
     for (const entry of [
       ...(country?.flatrate ?? []),
@@ -194,14 +239,14 @@ export async function availability(
       }
     }),
   );
-  return { found, tmdbCalls: calls, liveTvUnavailable };
+  return { found, tmdbCalls: calls, liveTvUnavailable, unchecked };
 }
 
 /**
  * Fill one page of titles on the set: read upstream pages from `page` (at most MAX_SCAN_PAGES)
  * while fewer than MIN_FILL are kept, keeping every match of each page read, in upstream order.
  * `nextPage` is the upstream page to ask for next, so paging stays stable and nothing is
- * skipped.
+ * skipped. A later page that fails ends the scan there, to be asked for again.
  */
 export async function filteredPage(
   context: ToolContext,
@@ -215,6 +260,7 @@ export async function filteredPage(
   nextPage?: number;
   tmdbCalls: number;
   liveTvUnavailable: boolean;
+  unchecked: number;
 }> {
   const results: (Title & Availability)[] = [];
   const seen = new Set<string>();
@@ -223,17 +269,29 @@ export async function filteredPage(
   let current = page;
   let totalPages = page;
   let liveTvUnavailable = false;
-  while (current < page + MAX_SCAN_PAGES && current <= totalPages) {
+  let unchecked = 0;
+  const readPage = async () => {
     const upstream = await load(current);
+    const fresh = upstream.titles.filter((t) => !seen.has(`${t.type}:${t.id}`));
+    return { upstream, fresh, checked: await availability(context, fresh, set, region) };
+  };
+  while (current < page + MAX_SCAN_PAGES && current <= totalPages) {
+    let read: Awaited<ReturnType<typeof readPage>>;
+    try {
+      read = await readPage();
+    } catch (error) {
+      if (current === page || !isTmdbError(error) || error.kind === 'auth') throw error;
+      break;
+    }
+    const { upstream, fresh, checked } = read;
     // TMDb reports more pages than it serves: anything past 500 is an error.
     totalPages = Math.min(upstream.totalPages, TMDB_MAX_PAGE);
     calls += upstream.tmdbCalls;
-    const fresh = upstream.titles.filter((t) => !seen.has(`${t.type}:${t.id}`));
     for (const t of fresh) seen.add(`${t.type}:${t.id}`);
     scanned += fresh.length;
-    const checked = await availability(context, fresh, set, region);
     calls += checked.tmdbCalls;
     liveTvUnavailable ||= checked.liveTvUnavailable;
+    unchecked += checked.unchecked;
     for (const title of fresh) {
       const where = checked.found.get(title);
       if (where !== undefined) results.push({ ...title, ...where });
@@ -247,6 +305,7 @@ export async function filteredPage(
     ...(current <= totalPages ? { nextPage: current } : {}),
     tmdbCalls: calls,
     liveTvUnavailable,
+    unchecked,
   };
 }
 
@@ -262,6 +321,12 @@ export function filteredResult(
     notes.push(
       `Nothing on ${set.mine ? 'the main UK services or free-to-air TV' : set.label.join(', ')} ` +
         `in the ${filtered.scanned} titles checked.`,
+    );
+  }
+  if (filtered.unchecked > 0) {
+    notes.push(
+      `Streaming services could not be checked for ${filtered.unchecked} of the titles, so some ` +
+        'may be missing. Try again in a minute.',
     );
   }
   if (filtered.liveTvUnavailable) notes.push('Live TV data is unavailable right now.');

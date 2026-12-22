@@ -188,8 +188,43 @@ describe('where_to_watch', () => {
     tmdb.state.fixtures.set(MOVIE, fixture('tmdb/movie-550-details'));
     const result = await call('where_to_watch', { id: 550, type: 'movie', all_regions: true });
     const content = result.structuredContent as { byRegion: Record<string, string[]> };
-    expect(content.byRegion.GB).toEqual(['Netflix', 'Amazon Prime Video']);
+    expect(content.byRegion.GB).toEqual([
+      'Netflix',
+      'Amazon Prime Video',
+      'Amazon Prime Video with Ads',
+    ]);
     expect(result.structuredContent).toMatchObject({ attribution: JUSTWATCH_ATTRIBUTION });
+  });
+
+  it('counts free and ad-funded services with all_regions, but not rent or buy', async () => {
+    const { call, tmdb } = await connect();
+    const iplayer = { provider_id: 38, provider_name: 'BBC iPlayer' };
+    const itvx = { provider_id: 41, provider_name: 'ITVX' };
+    tmdb.state.fixtures.set(MOVIE, {
+      ...(fixture('tmdb/movie-550-details') as object),
+      'watch/providers': {
+        results: { GB: { free: [iplayer, itvx], ads: [itvx] }, FR: { rent: [itvx] } },
+      },
+    });
+    const result = await call('where_to_watch', { id: 550, type: 'movie', all_regions: true });
+    expect(result.structuredContent).toMatchObject({ regions: 1 });
+    expect((result.structuredContent as { byRegion: unknown }).byRegion).toEqual({
+      GB: ['BBC iPlayer', 'ITVX'],
+    });
+    // The same service free and with ads is listed once here too.
+    const details = await call('title_details', { id: 550, type: 'movie' });
+    expect(details.structuredContent).toMatchObject({ streamingOn: ['BBC iPlayer', 'ITVX'] });
+  });
+
+  it('takes UK to mean GB', async () => {
+    const { call, tmdb } = await connect({ epg: fakeEpg().epg });
+    tmdb.state.fixtures.set(MOVIE, fixture('tmdb/movie-550-details'));
+    const result = await call('where_to_watch', { id: 550, type: 'movie', region: 'uk' });
+    expect(result.structuredContent).toMatchObject({
+      region: 'GB',
+      stream: ['Netflix', 'Amazon Prime Video'],
+      airings: [AIRING],
+    });
   });
 
   it('reports an EPG input error but not an outage', async () => {

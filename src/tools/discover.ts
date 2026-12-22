@@ -3,7 +3,13 @@ import type { Query } from '../tmdb/api.js';
 import { id, parse } from '../tmdb/api.js';
 import { TmdbError } from '../tmdb/errors.js';
 import { JUSTWATCH_ATTRIBUTION } from '../tmdb/urls.js';
-import { filteredPage, filteredResult, myServicesInputs, serviceSet } from './myServices.js';
+import {
+  filteredPage,
+  filteredResult,
+  myServicesInputs,
+  serviceSet,
+  withTiers,
+} from './myServices.js';
 import { resolveGenres, resolveProviders } from './resolve.js';
 import { jsonResult, READ_ONLY, runTool } from './result.js';
 import {
@@ -126,12 +132,8 @@ export const discoverTools: ToolModule = {
           }
           const region = args.region ?? context.defaults.region;
           const lang = args.language ?? context.defaults.language;
-          const { providers, tmdbCalls: providerCalls } = await resolveProviders(
-            context,
-            args.providers,
-            type,
-            region,
-          );
+          const services = await resolveProviders(context, args.providers, type, region);
+          const { providers } = services;
           const genreResult =
             args.genres === undefined || args.genres.length === 0
               ? undefined
@@ -160,7 +162,7 @@ export const discoverTools: ToolModule = {
             with_watch_monetization_types: args.include_paid
               ? `${INCLUDED_MONETIZATION}|${PAID_MONETIZATION}`
               : INCLUDED_MONETIZATION,
-            with_watch_providers: providers.map((p) => p.id).join('|'),
+            with_watch_providers: [...withTiers(services).keys()].join('|'),
             with_genres: genreResult?.genres.map((g) => g.id).join(','),
             [`${dateField}.gte`]:
               args.year_from === undefined ? undefined : `${args.year_from}-01-01`,
@@ -195,7 +197,7 @@ export const discoverTools: ToolModule = {
             {
               count: results.length,
               tmdbCalls:
-                providerCalls +
+                services.tmdbCalls +
                 (genreResult?.tmdbCalls ?? 0) +
                 tmdbCalls(result) +
                 images.tmdbCalls,
@@ -247,7 +249,7 @@ export const discoverTools: ToolModule = {
             );
           const images = await imageSizes(context);
           const region = context.defaults.region;
-          const set = await serviceSet(context, input, type === 'tv' ? 'tv' : 'movie', region);
+          const set = await serviceSet(context, input, type, region);
           if (set !== undefined) {
             const filtered = await filteredPage(context, set, region, page, async (n) => {
               const result = await load(n);

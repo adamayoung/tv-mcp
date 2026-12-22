@@ -31,6 +31,7 @@ async function setup(epg?: EpgSource) {
   const { tmdb } = harness;
   tmdb.state.fixtures.set('GET /3/trending/all/day', fixture('tmdb/trending-all-day'));
   for (const path of ['movie', 'tv']) {
+    tmdb.state.fixtures.set(`GET /3/watch/providers/${path}`, { results: [] });
     for (const id of [934433, 868759, 502356, 103768, 640146, 124800]) {
       tmdb.state.fixtures.set(`GET /3/${path}/${id}/watch/providers`, providers);
     }
@@ -160,6 +161,91 @@ describe('my services', () => {
     });
     const result = await call('trending', { services: ['Disney+'] });
     expect(textOf(result)).toMatch(/Nothing on Disney Plus/);
+  });
+
+  it('finds a service that only carries TV when looking at all types', async () => {
+    const { call, tmdb } = await setup();
+    tmdb.state.fixtures.set('GET /3/watch/providers/tv', {
+      results: [{ provider_id: 38, provider_name: 'BBC iPlayer', display_priority: 1 }],
+    });
+    tmdb.state.fixtures.set('GET /3/search/multi', fixture('tmdb/trending-all-day'));
+    for (const result of [
+      await call('trending', { services: ['iPlayer'] }),
+      await call('search', { query: 'anything', services: ['iPlayer'] }),
+    ]) {
+      expect(result.isError).toBeFalsy();
+      expect(((result.structuredContent as Json).results as Row[]).map((r) => r.id)).toEqual([
+        103768,
+      ]);
+    }
+  });
+
+  it("counts a named service's ad tier as the service, but keeps an id exact", async () => {
+    const { call, tmdb } = await setup();
+    tmdb.state.fixtures.set('GET /3/watch/providers/movie', {
+      results: [{ provider_id: 8, provider_name: 'Netflix', display_priority: 1 }],
+    });
+    const named = (await call('trending', { services: ['Netflix'] })).structuredContent as Json;
+    expect(named.services).toEqual(['Netflix']);
+    // On Netflix with ads (1796) only.
+    expect((named.results as Row[]).map((r) => [r.id, r.on])).toEqual([[934433, ['Netflix']]]);
+    const exact = (await call('trending', { services: [8] })).structuredContent as Json;
+    expect(exact.results).toEqual([]);
+  });
+
+  describe('when a provider lookup fails', () => {
+    const answer = (status: number) => () => new Response('{}', { status });
+
+    it('takes a 404 to mean no services', async () => {
+      const { call, tmdb } = await setup();
+      tmdb.state.fixtures.delete('GET /3/movie/868759/watch/providers');
+      const result = await call('trending', { my_services: true });
+      expect(result.isError).toBeFalsy();
+      const data = result.structuredContent as Json;
+      expect((data.results as Row[]).map((r) => r.id)).toEqual([934433, 103768]);
+      expect(data.note).not.toMatch(/could not be checked/);
+    });
+
+    it('leaves out a title it could not check, and says so', async () => {
+      const { call, tmdb, lines } = await setup();
+      tmdb.state.fixtures.set('GET /3/movie/934433/watch/providers', answer(500));
+      const result = await call('trending', { my_services: true });
+      expect(result.isError).toBeFalsy();
+      const data = result.structuredContent as Json;
+      expect((data.results as Row[]).map((r) => r.id)).toEqual([103768]);
+      expect(data.note).toMatch(/could not be checked for 1 of the titles/);
+      expectNoSecrets([...lines, JSON.stringify(result)]);
+    });
+
+    it('fails when TMDb refuses the token or answers for no title', async () => {
+      for (const status of [401, 500]) {
+        const { call, tmdb } = await setup();
+        for (const key of tmdb.state.fixtures.keys()) {
+          if (/\d\/watch\/providers$/.test(key)) tmdb.state.fixtures.set(key, answer(status));
+        }
+        const result = await call('trending', { my_services: true });
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toMatch(status === 401 ? /access token/ : /Could not reach TMDb/);
+      }
+      const { call, tmdb } = await setup();
+      tmdb.state.fixtures.set('GET /3/movie/934433/watch/providers', answer(401));
+      expect((await call('trending', { my_services: true })).isError).toBe(true);
+    });
+
+    it('keeps the pages it has when a later one cannot be checked', async () => {
+      const { call, tmdb } = await setup();
+      const trending = fixture('tmdb/trending-all-day') as Json;
+      tmdb.state.fixtures.set('GET /3/trending/all/day', (url: URL) =>
+        url.searchParams.get('page') === '1'
+          ? trending
+          : { ...trending, page: 2, results: [{ id: 77, media_type: 'movie', title: 'Next' }] },
+      );
+      tmdb.state.fixtures.set('GET /3/movie/77/watch/providers', answer(500));
+      const data = (await call('trending', { my_services: true })).structuredContent as Json;
+      expect((data.results as Row[]).map((r) => r.id)).toEqual([934433, 103768]);
+      // Page 2 is offered again rather than skipped.
+      expect(data.nextPage).toBe(2);
+    });
   });
 
   it('filters search and recommendations the same way', async () => {
