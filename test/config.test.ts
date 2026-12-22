@@ -51,6 +51,8 @@ describe('loadConfig', () => {
       DEFAULT_TV_REGION: 'London HD',
     });
     expect(config.defaults).toEqual({ region: 'US', language: 'en-US', tvRegion: 'London HD' });
+    // ISO 3166-1, and TMDb, say GB; people say UK.
+    expect(loadConfig({ ...BASE, DEFAULT_REGION: 'uk' }).defaults.region).toBe('GB');
     expect(() => loadConfig({ ...BASE, DEFAULT_REGION: 'GBR' })).toThrow(/DEFAULT_REGION/);
   });
 

@@ -112,6 +112,42 @@ describe('person', () => {
     );
   });
 
+  it("keeps a presenter's own talk show, but not guest spots", async () => {
+    const { call, tmdb } = await connect();
+    const talk = (id: number, name: string, character: string, episodes?: number) => ({
+      id,
+      name,
+      character,
+      media_type: 'tv',
+      genre_ids: [10767],
+      vote_count: 100,
+      ...(episodes === undefined ? {} : { episode_count: episodes }),
+    });
+    tmdb.state.fixtures.set('GET /3/person/78577', {
+      id: 78577,
+      name: 'A Presenter',
+      known_for_department: 'Acting',
+      combined_credits: {
+        cast: [
+          talk(1, 'Own Show', 'Self - Host', 480),
+          talk(2, 'Short Series', 'Self - Presenter', 6),
+          talk(3, 'Daily News', 'Self', 300),
+          talk(4, 'Sketches', 'Various Characters', 1),
+          talk(5, 'Rival Show', 'Self - Guest', 25),
+          talk(6, 'Breakfast', 'Self', 2),
+          talk(7, 'Panel', 'Self - Guest Host', 1),
+          talk(8, 'Unknown', '', 1),
+          talk(9, 'No Count', 'Self'),
+          talk(10, 'One Night', 'Self - Host', 1),
+        ],
+        crew: [{ ...talk(11, 'Produced', '', 12), job: 'Producer', department: 'Production' }],
+      },
+    });
+    const data = (await call('person', { id: 78577 })).structuredContent as PersonResult;
+    expect(data.filmography.map((t) => t.id)).toEqual([1, 2, 3, 4, 11]);
+    expect(data.knownFor.map((t) => t.id)).toEqual([1, 2, 3, 4]);
+  });
+
   it('says when TMDb has no such person', async () => {
     const { call } = await connect();
     const result = await call('person', { id: 424242 });

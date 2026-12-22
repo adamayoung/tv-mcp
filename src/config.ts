@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { regionCode } from './region.js';
 
 const csv = z
   .string()
@@ -42,7 +43,7 @@ const EnvSchema = z.object({
     .string()
     .regex(/^[A-Za-z]{2}$/)
     .default('GB')
-    .transform((value) => value.toUpperCase()),
+    .transform(regionCode),
   DEFAULT_LANGUAGE: z
     .string()
     .regex(/^[a-z]{2}(-[A-Z]{2})?$/)

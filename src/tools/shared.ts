@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { CacheKind, Cached } from '../cache.js';
 import type { ToolContext } from '../mcp/context.js';
+import { regionCode } from '../region.js';
 import { id, parse } from '../tmdb/api.js';
 import { TMDB_WEB_URL } from '../tmdb/urls.js';
 import { imagePath, imageUrl, POSTER_URL_SIZE } from './images.js';
@@ -23,7 +24,7 @@ export const tmdbIdInput = z
 export const regionInput = z
   .string()
   .regex(/^[A-Za-z]{2}$/)
-  .transform((value) => value.toUpperCase())
+  .transform(regionCode)
   .optional()
   .describe('Country for streaming availability, ISO 3166-1 (e.g. GB, US). Defaults to GB.');
 

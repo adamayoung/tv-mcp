@@ -32,6 +32,8 @@ const Credit = ListItem.extend({
   character: z.string().nullish(),
   job: z.string().nullish(),
   department: z.string().nullish(),
+  /** TV credits only: how many episodes they are in. */
+  episode_count: z.number().nullish(),
 });
 type Credit = z.infer<typeof Credit>;
 
@@ -50,8 +52,12 @@ const Person = z.object({
   }),
 });
 
-/** TMDb's Talk and News TV genres: appearances as themselves, not work they're known for. */
+/** TMDb's Talk and News TV genres, where most credits are appearances as themselves. */
 const SELF_GENRES = new Set([10767, 10763]);
+/** Episodes that make a "Self" credit in those genres their own show, not an interview or two. */
+const OWN_SHOW_EPISODES = 10;
+/** The same for a credited host or presenter: fewer, but more than a turn as guest host. */
+const HOSTED_EPISODES = 4;
 const KNOWN_FOR = 5;
 const FILMOGRAPHY = 20;
 const BIO_CHARS = 600;
@@ -74,13 +80,28 @@ interface Work {
   votes: number;
 }
 
+/**
+ * An appearance as themselves on someone else's talk show or the news, not work they're known
+ * for. Presenters and newsreaders are "Self" too ("Self - Host"), so the episode count tells
+ * their own show from an interview. Characters and crew jobs are always work.
+ */
+function isGuestSpot(credit: Credit): boolean {
+  if (!(credit.genre_ids ?? []).some((genre) => SELF_GENRES.has(genre))) return false;
+  if ((credit.job ?? '') !== '') return false;
+  const role = (credit.character ?? '').toLowerCase();
+  if (/\bguest\b/.test(role)) return true;
+  const hosts = /host|present|anchor/.test(role);
+  if (role !== '' && !hosts && !/sel(f|ves)\b/.test(role)) return false;
+  return (credit.episode_count ?? 0) < (hosts ? HOSTED_EPISODES : OWN_SHOW_EPISODES);
+}
+
 /** Merge a person's credits by title (an actor-producer's two credits make one line). */
 function works(credits: readonly Credit[]): Work[] {
   const byTitle = new Map<string, Work>();
   for (const credit of credits) {
     const type = credit.media_type;
     if (type !== 'movie' && type !== 'tv') continue;
-    if ((credit.genre_ids ?? []).some((genre) => SELF_GENRES.has(genre))) continue;
+    if (isGuestSpot(credit)) continue;
     const key = `${type}:${credit.id}`;
     const work = byTitle.get(key) ?? { item: credit, type, roles: [], votes: 0 };
     const role = (credit.character ?? credit.job ?? '').trim();

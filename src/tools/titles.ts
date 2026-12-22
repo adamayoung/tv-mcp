@@ -144,6 +144,11 @@ function names(providers: z.infer<typeof Provider>[] | undefined): string[] {
   return [...new Set(sorted.map((provider) => provider.provider_name))];
 }
 
+/** Everything a title streams on without paying per title: subscription, free, then with ads. */
+function streaming(region: RegionProviders | undefined): string[] {
+  return [...new Set([...names(region?.flatrate), ...names(region?.free), ...names(region?.ads)])];
+}
+
 function groupProviders(region: RegionProviders | undefined) {
   return {
     stream: names(region?.flatrate),
@@ -267,7 +272,6 @@ export const titleTools: ToolModule = {
                   ...(d.episode_run_time?.[0] ? { episodeMinutes: d.episode_run_time[0] } : {}),
                   ...(d.networks?.length ? { networks: d.networks.map((n) => n.name) } : {}),
                 };
-          const providers = groupProviders(d['watch/providers']?.results[country]);
           const tv = await liveTv(context, { id: tmdbId, type }, country, tv_region, NEXT_AIRINGS);
           return jsonResult(
             {
@@ -280,7 +284,7 @@ export const titleTools: ToolModule = {
               cast,
               ...people,
               region: country,
-              streamingOn: [...providers.stream, ...providers.free, ...providers.ads],
+              streamingOn: streaming(d['watch/providers']?.results[country]),
               nextAirings: tv.airings,
               ...(tv.liveTvNote === undefined ? {} : { liveTvNote: tv.liveTvNote }),
               images: imagesBlock(images.sizes),
@@ -310,7 +314,10 @@ export const titleTools: ToolModule = {
           all_regions: z
             .boolean()
             .default(false)
-            .describe('List the streaming services in every country instead of one.'),
+            .describe(
+              'List the streaming services (subscription, free or with ads) in every country instead ' +
+                'of one.',
+            ),
           tv_region: tvRegionInput,
         },
         annotations: READ_ONLY,
@@ -328,8 +335,8 @@ export const titleTools: ToolModule = {
             const byRegion = Object.fromEntries(
               Object.keys(all)
                 .sort()
-                .map((code) => [code, names(all[code]?.flatrate)] as const)
-                .filter(([, stream]) => stream.length > 0),
+                .map((code) => [code, streaming(all[code])] as const)
+                .filter(([, services]) => services.length > 0),
             );
             return jsonResult(
               {

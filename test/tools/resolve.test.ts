@@ -90,6 +90,58 @@ describe('resolveProviders', () => {
     expect(result.providers.map((p) => p.name)).toEqual(['All 4', 'My5']);
   });
 
+  describe("with today's GB names", () => {
+    async function live() {
+      const harness = await connect();
+      const { providers } = fixture('tmdb/gb-providers-2026-12') as {
+        providers: { id: number; name: string }[];
+      };
+      harness.tmdb.state.fixtures.set('GET /3/watch/providers/tv', {
+        results: providers.map((p, i) => ({
+          provider_id: p.id,
+          provider_name: p.name,
+          display_priority: i,
+        })),
+      });
+      return harness.context;
+    }
+
+    it.each([
+      ['Apple TV+', 350],
+      ['Apple TV Plus', 350],
+      ['U', 137],
+      ['HBO', 1899],
+      ['Discovery', 524],
+      ['ITV', 41],
+      ['BritBox', 197],
+    ])('resolves %s to %i', async (name, id) => {
+      const { providers } = await resolveProviders(await live(), [name], 'tv', 'GB');
+      expect(providers.map((p) => p.id)).toEqual([id]);
+    });
+
+    it('does not guess from a single letter', async () => {
+      expect(await invalidMessage(resolveProviders(await live(), ['a'], 'tv', 'GB'))).toMatch(
+        /No streaming service called "a"/,
+      );
+    });
+  });
+
+  it('looks in both lists for type all, and says which services were named', async () => {
+    const { context, tmdb } = await connect();
+    const entry = (id: number, name: string) => ({ provider_id: id, provider_name: name });
+    tmdb.state.fixtures.set('GET /3/watch/providers/movie', { results: [entry(8, 'Netflix')] });
+    tmdb.state.fixtures.set('GET /3/watch/providers/tv', {
+      results: [entry(8, 'Netflix'), entry(593, 'STV Player')],
+    });
+    const result = await resolveProviders(context, ['STV Player', 8], 'all', 'GB');
+    expect(result.providers).toEqual([
+      { id: 593, name: 'STV Player' },
+      { id: 8, name: 'Netflix' },
+    ]);
+    expect([...result.byName]).toEqual([593]);
+    expect(result.tmdbCalls).toBe(2);
+  });
+
   it('rejects an unknown name with the closest matches', async () => {
     const { context } = await setup();
     const message = await invalidMessage(resolveProviders(context, ['Netflicks'], 'movie', 'GB'));

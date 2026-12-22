@@ -60,6 +60,8 @@ in `adamayoung/popcorn-epg`, not worked around here.
 - TMDb renames providers and lists tiers separately:
   - All 4 is now "Channel 4" (103), and Channel 4 Plus is 2311.
   - My5 is now "5" (333).
+  - Apple TV Plus is now "Apple TV" (350); the shop that had that name is "Apple TV Store" (2).
+  - U is still listed as "UKTV Play" (137).
   - Netflix is 8, with Ads 1796 and Kids 175.
   - Prime Video is 9, with Ads 2100.
   - Paramount Plus is 531, with Premium 2303 and Basic with Ads 2304.
@@ -70,6 +72,15 @@ in `adamayoung/popcorn-epg`, not worked around here.
 - The watch providers `link` is TMDb's watch page, not the service's own page.
 - Free and ad-funded services (iPlayer, ITVX, Channel 4, 5) appear under `free` or `ads`, not
   `flatrate`. A flatrate-only filter misses them.
+- The movie and TV lists differ, so an all-types filter looks names up in both.
+- The country code is GB. TMDb has no "UK" and answers as if nothing were available there, so
+  `regionCode()` maps it.
+
+**Credits**
+
+- Presenters and newsreaders are credited as "Self" in the Talk and News genres, just like their
+  guests. `episode_count` (TV credits in `combined_credits`) tells a person's own show from an
+  interview.
 
 **Endpoints**
 

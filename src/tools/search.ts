@@ -132,9 +132,7 @@ export const searchTools: ToolModule = {
           const images = await imageSizes(context);
           const region = context.defaults.region;
           const set =
-            type === 'person'
-              ? undefined
-              : await serviceSet(context, input, type === 'tv' ? 'tv' : 'movie', region);
+            type === 'person' ? undefined : await serviceSet(context, input, type, region);
           if (set !== undefined) {
             const filtered = await filteredPage(context, set, region, page, async (n) => {
               const result = await load(n);

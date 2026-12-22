@@ -47,7 +47,7 @@ describe('browse_provider', () => {
         sort_by: 'popularity.desc',
         watch_region: 'GB',
         with_watch_monetization_types: 'flatrate|free|ads',
-        with_watch_providers: '9',
+        with_watch_providers: '9|2100',
       },
     });
     const data = result.structuredContent as Paged;
@@ -68,6 +68,16 @@ describe('browse_provider', () => {
     expect(JSON.stringify(data).length).toBeLessThan(10_000);
     expect(audits(lines)[0]?.details).toEqual({ count: 5, tmdbCalls: 2 });
     expectNoSecrets([...lines, JSON.stringify(result)]);
+  });
+
+  it("counts a named service's other tiers, but keeps an id exact", async () => {
+    const { call, tmdb } = await discoverHarness();
+    const named = await call('browse_provider', { providers: ['Paramount+'], type: 'tv' });
+    await call('browse_provider', { providers: [531], type: 'tv' });
+    const [byName, byId] = tmdb.state.requests.filter((r) => r.includes('/discover/'));
+    expect(parsed(byName).query.with_watch_providers).toBe('531|2303|2304');
+    expect(parsed(byId).query.with_watch_providers).toBe('531');
+    expect((named.structuredContent as Paged).providers).toEqual(['Paramount Plus']);
   });
 
   it('serves a repeat from cache', async () => {

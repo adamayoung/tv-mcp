@@ -88,7 +88,8 @@ export function normalise(text: string): string {
 
 /**
  * Everyday names TMDb lists differently, tried after the name itself. Keys and values are
- * normalised. TMDb renames services (All 4 is now Channel 4, My5 is 5), so both ways round.
+ * normalised. TMDb renames services (All 4 is now Channel 4, My5 is 5, Apple TV Plus is Apple
+ * TV), so both ways round.
  */
 const PROVIDER_ALIASES: Record<string, string | string[]> = {
   prime: 'amazon prime video',
@@ -105,10 +106,12 @@ const PROVIDER_ALIASES: Record<string, string | string[]> = {
   five: ['5', 'my5'],
   my5: '5',
   now: 'now tv',
-  'apple tv plus': 'apple tv plus',
+  'apple tv plus': 'apple tv',
   disney: 'disney plus',
   paramount: 'paramount plus',
   iplayer: 'bbc iplayer',
+  u: 'uktv play',
+  hbo: 'hbo max',
 };
 
 const GENRE_ALIASES: Record<MediaType, Record<string, string | string[]>> = {
@@ -137,7 +140,8 @@ const GENRE_ALIASES: Record<MediaType, Record<string, string | string[]>> = {
  * The best match for `query` in `items` (already in preference order): the exact name, then an
  * alias's exact name, then a name whose words start with the query's words in order ("prime"
  * -> "Amazon Prime Video", "itv" -> "ITVX"). An exact name always beats a longer one sharing
- * its prefix ("Channel 4" over "Channel 4 Plus").
+ * its prefix ("Channel 4" over "Channel 4 Plus"). A single character must match exactly: as a
+ * prefix it would pick an unrelated name ("U" -> "Univer Video").
  */
 function bestMatch<T extends Named>(
   query: string,
@@ -152,6 +156,7 @@ function bestMatch<T extends Named>(
     if (exact !== undefined) return exact;
   }
   for (const target of targets) {
+    if (target.length === 1) continue;
     const words = target.split(' ');
     const found = items.find((item) => {
       const name = normalise(item.name).split(' ');
@@ -211,34 +216,39 @@ function asId(value: string | number): number | undefined {
 
 /**
  * Streaming services by name or id. An id TMDb doesn't list in the region is passed through
- * (named by its id) so a known id always works; an unknown name is an `invalid` error.
+ * (named by its id) so a known id always works; an unknown name is an `invalid` error. Type
+ * `all` looks in the movie and TV lists together: some services are only in one. `byName` holds
+ * the ids that were asked for by name, for callers that treat an explicit id as exact.
  */
 export async function resolveProviders(
   context: ToolContext,
   values: readonly (string | number)[],
-  type: MediaType,
+  type: MediaType | 'all',
   region: string,
-): Promise<{ providers: Named[]; tmdbCalls: number }> {
-  const list = await providerList(context, type, region);
+): Promise<{ providers: Named[]; byName: ReadonlySet<number>; tmdbCalls: number }> {
+  const types: readonly MediaType[] = type === 'all' ? ['movie', 'tv'] : [type];
+  const lists = await Promise.all(types.map((t) => providerList(context, t, region)));
+  const known = lists.flatMap((list) => list.value).sort((a, b) => a.priority - b.priority);
   const providers: Named[] = [];
+  const byName = new Set<number>();
   for (const value of values) {
     // A digit string can be a name: Channel 5's TMDb name is "5" (id 333), not provider 5.
     const named =
       typeof value === 'string'
-        ? list.value.find((p) => p.name.toLowerCase() === value.trim().toLowerCase())
+        ? known.find((p) => p.name.toLowerCase() === value.trim().toLowerCase())
         : undefined;
     const id = asId(value);
     let found: Named | undefined;
     if (named !== undefined) {
       found = named;
     } else if (id !== undefined) {
-      found = list.value.find((p) => p.id === id) ?? { id, name: String(id) };
+      found = known.find((p) => p.id === id) ?? { id, name: String(id) };
     } else {
-      found = bestMatch(String(value), list.value, PROVIDER_ALIASES);
+      found = bestMatch(String(value), known, PROVIDER_ALIASES);
       if (found === undefined) {
         const names = closest(
           String(value),
-          list.value.map((p) => p.name),
+          known.map((p) => p.name),
         );
         throw new TmdbError(
           'invalid',
@@ -247,11 +257,12 @@ export async function resolveProviders(
         );
       }
     }
+    if (named !== undefined || id === undefined) byName.add(found.id);
     if (!providers.some((p) => p.id === found.id)) {
       providers.push({ id: found.id, name: found.name });
     }
   }
-  return { providers, tmdbCalls: tmdbCalls(list) };
+  return { providers, byName, tmdbCalls: tmdbCalls(...lists) };
 }
 
 /** Genres by name or id for one media type; movie names map onto TV's combined genres. */
