@@ -4,6 +4,7 @@ import {
   mcpAuthRouter,
 } from '@modelcontextprotocol/sdk/server/auth/router.js';
 import express, { type Request, type RequestHandler, type Response, Router } from 'express';
+import { rateLimit as expressRateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { auditAuth } from '../audit/audit.js';
 import { clientKey } from '../auth/middleware.js';
@@ -91,7 +92,13 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
     secureCookie: issuer.protocol === 'https:',
   };
   const form = express.urlencoded({ extended: false, limit: '16kb' });
-  router.post('/login', form, startHandler(loginDeps));
+  // Each press asks TMDb for a request token with the server's own read token, and a sealed form
+  // can be sent again until it expires, so cap it.
+  const loginLimit = expressRateLimit({
+    ...rateLimit(30),
+    handler: (req, res) => tooManyAttempts(loginDeps, clientKey(req), res),
+  });
+  router.post('/login', loginLimit, form, startHandler(loginDeps));
   router.get(`${CALLBACK_PATH}/:state`, callbackHandler(loginDeps));
   router.use(
     mcpAuthRouter({
@@ -193,10 +200,15 @@ const tmdbUnavailable = (res: Response) =>
 function rateLimited(deps: LoginDeps, key: string, res: Response): boolean {
   const retryAfterMs = deps.limiter.retryAfterMs(key);
   if (retryAfterMs <= 0) return false;
-  auditAuth(deps.logger, 'login_rate_limited', { ip: key });
   res.setHeader('Retry-After', String(Math.ceil(retryAfterMs / 1000)));
-  sendMessagePage(res, 429, 'Too many attempts', 'Wait a few minutes, then try again.');
+  tooManyAttempts(deps, key, res);
   return true;
+}
+
+/** The 429 page. The caller sets Retry-After. */
+function tooManyAttempts(deps: LoginDeps, key: string, res: Response): void {
+  auditAuth(deps.logger, 'login_rate_limited', { ip: key });
+  sendMessagePage(res, 429, 'Too many attempts', 'Wait a few minutes, then try again.');
 }
 
 function cookieOptions(deps: LoginDeps) {
@@ -263,6 +275,9 @@ function callbackHandler(deps: LoginDeps): RequestHandler {
 
   return async (req: Request, res: Response) => {
     const key = clientKey(req);
+    // Before the rate limit, so a limited browser still uses the sign-in up (see takeSignIn).
+    const state = req.params.state;
+    const signIn = typeof state === 'string' ? provider.takeSignIn(state) : undefined;
     if (rateLimited(deps, key, res)) return;
 
     const failed = (step: string) => {
@@ -270,8 +285,6 @@ function callbackHandler(deps: LoginDeps): RequestHandler {
       auditAuth(logger, 'login_failed', { ip: key, step });
     };
 
-    const state = req.params.state;
-    const signIn = typeof state === 'string' ? provider.openSignIn(state) : undefined;
     const cookieName = signIn === undefined ? undefined : `${PENDING_COOKIE}${signIn.nonce}`;
     const pending = cookieName === undefined ? undefined : readCookie(req, cookieName);
     const requestToken =

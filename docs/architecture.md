@@ -12,7 +12,8 @@ quirks.
    - During sign-in the user approves a TMDb v4 request token on themoviedb.org. The callback
      swaps it for an access token, reads the `account_id` and discards the token.
    - Only ids in `ALLOWED_USERS` get through. The request token waits in a sealed cookie scoped
-     to `/login/callback`.
+     to `/login/callback`. A callback works once, whichever browser opens it, so nobody can
+     finish a sign-in that someone else approved.
    - The tools never act as the user. They use the server's `TMDB_ACCESS_TOKEN`.
 3. **MCP** (`src/mcp/server.ts`). A fresh `McpServer` is built for each request (stateless
    Streamable HTTP). It carries a `ToolContext` (`src/mcp/context.ts`) holding the session,

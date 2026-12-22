@@ -80,6 +80,7 @@ Vault. It never goes to GitHub, CI, app settings or the deployment history.
 | `AZURE_APP_NAME`        | Actions variable        | `tv-mcp-<hash>`; Deploy is skipped until set       |
 | `ALLOWED_USERS`         | web app setting (setup) | TMDb v4 account ids; required; kept on re-runs     |
 | `OAUTH_REDIRECT_URIS`   | web app setting (setup) | extra OAuth redirect URIs; kept on re-runs         |
+| `CUSTOM_DOMAIN`         | web app binding         | kept on re-runs once bound                         |
 | `oauth-token-key`       | Key Vault               | random; `ROTATE=1` replaces it                     |
 | `tmdb-access-token`     | Key Vault               | asked for once; set `TMDB_ACCESS_TOKEN` to replace |
 
@@ -159,7 +160,8 @@ settings); the script waits for a running Deploy to finish.
 
 ## Secrets
 
-- **Token key:** `ROTATE=1 PLAN_ID=... ./infra/setup.sh` writes a new key and restarts the app.
+- **Token key:** `ROTATE=1 PLAN_ID=... ./infra/setup.sh` writes a new key, has App Service
+  re-read Key Vault (it caches values for up to 24 hours) and restarts the app.
   Every OAuth client has to sign in again.
 - **TMDb token:** after regenerating it on themoviedb.org,
   `TMDB_ACCESS_TOKEN=... PLAN_ID=... ./infra/setup.sh` (or run it with the variable unset and

@@ -29,6 +29,8 @@ const REQUEST_TTL_SECONDS = 15 * 60;
 /** TMDb request tokens last 15 minutes; a sign-in waiting on TMDb approval lasts as long. */
 export const SIGNIN_TTL_SECONDS = 15 * 60;
 const MAX_REDIRECT_URIS = 5;
+/** Longest client `state` we carry: it rides in the callback URL and a 4 KB cookie. */
+const MAX_STATE_CHARS = 1024;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 // Payloads inside sealed tokens. Short keys keep the tokens small.
@@ -173,11 +175,15 @@ export class TvOAuthProvider implements OAuthServerProvider {
     if (params.codeChallenge.length < 43 || params.codeChallenge.length > 128) {
       throw new InvalidRequestError('code_challenge must be an S256 challenge');
     }
+    // The client compares `state` exactly, so a shortened one would fail after the user approved.
+    if ((params.state?.length ?? 0) > MAX_STATE_CHARS) {
+      throw new InvalidRequestError(`state must be at most ${MAX_STATE_CHARS} characters`);
+    }
     const request: AuthorizationRequest = {
       cid: fingerprint(client.client_id),
       r: params.redirectUri,
       cc: params.codeChallenge,
-      st: params.state?.slice(0, 1024),
+      st: params.state,
       n: client.client_name,
       exp: this.#seconds() + REQUEST_TTL_SECONDS,
     };
@@ -220,10 +226,17 @@ export class TvOAuthProvider implements OAuthServerProvider {
     } satisfies z.infer<typeof PendingPayload>);
   }
 
-  /** The sign-in behind a callback URL, or undefined if forged or expired. */
-  openSignIn(state: string): { request: AuthorizationRequest; nonce: string } | undefined {
+  /**
+   * The sign-in behind a callback URL, or undefined if forged, expired or already called back.
+   *
+   * Opening it uses it up, whatever happens next. Otherwise someone not on the allow list could
+   * start a sign-in, have an allowed user approve the TMDb link, and finish it in their own
+   * browser: the user's browser is refused (no cookie), but TMDb has recorded the approval.
+   */
+  takeSignIn(state: string): { request: AuthorizationRequest; nonce: string } | undefined {
     const parsed = SignInPayload.safeParse(this.#sealer.open('signin', state));
     if (!parsed.success || parsed.data.exp <= this.#seconds()) return undefined;
+    if (!this.#used.consume(parsed.data.n, parsed.data.exp * 1000)) return undefined;
     return { request: parsed.data.q, nonce: parsed.data.n };
   }
 

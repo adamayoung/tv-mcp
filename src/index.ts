@@ -1,7 +1,11 @@
+import { existsSync } from 'node:fs';
 import { loadConfig } from './config.js';
 import { createApp } from './http/app.js';
 import { createLogger } from './util/logger.js';
 import { SERVER_VERSION } from './version.js';
+
+// Local runs keep their settings in .env; variables already set win. A deployed server has no .env.
+if (existsSync('.env')) process.loadEnvFile('.env');
 
 const config = loadConfig();
 const logger = createLogger({ level: config.logLevel });

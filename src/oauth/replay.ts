@@ -1,9 +1,10 @@
 /**
- * Remembers ids of single-use authorization codes until they expire, so each can be redeemed
- * once. (Refresh tokens aren't single-use: see `TvOAuthProvider`.)
+ * Remembers ids of single-use authorization codes and TMDb sign-ins until they expire, so each
+ * works once. (Refresh tokens aren't single-use: see `TvOAuthProvider`.)
  *
  * This holds random ids and expiry times only, never credentials. It's in memory, so a restart
- * forgets it: a code (60 s) used just before a restart could be redeemed once more after it.
+ * forgets it: a code (60 s) or sign-in (15 min) used just before a restart could be used once more
+ * after it.
  * That's the trade-off for keeping the server free of a database.
  */
 export class UsedTokens {
