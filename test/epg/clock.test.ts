@@ -44,6 +44,19 @@ describe('parseWhen', () => {
   ])('reads a day with a time: %s', (text, iso) => {
     expect(parseWhen(text, NOW)).toBe(Date.parse(iso));
   });
+
+  it('reads a bare "tonight" as now once the evening has started', () => {
+    const late = Date.parse('2026-12-09T21:30:00Z');
+    expect(parseWhen('tonight', late)).toBe(late);
+    expect(parseWhen('tonight', Date.parse('2026-12-09T17:59:00Z'))).toBe(
+      Date.parse('2026-12-09T18:00:00Z'),
+    );
+    // A time given with it is still that time, even when it has passed.
+    expect(parseWhen('tonight 8pm', late)).toBe(Date.parse('2026-12-09T20:00:00Z'));
+    // 18:30 in London in summer is 17:30 UTC.
+    const summer = Date.parse('2026-06-10T17:30:00Z');
+    expect(parseWhen('tonight', summer)).toBe(summer);
+  });
 });
 
 describe('parseDay', () => {

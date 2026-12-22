@@ -6,6 +6,7 @@ import {
   nextDate,
   parseDay,
   parseWhen,
+  startsWithWeekday,
 } from '../epg/clock.js';
 import { genreFilter } from '../epg/genres.js';
 import { normalise, type Programme } from '../epg/slim.js';
@@ -17,7 +18,13 @@ import { nameMatches } from '../epg/view.js';
 import type { ToolContext } from '../mcp/context.js';
 import { londonIso } from '../time.js';
 import { jsonResult, READ_ONLY, runTool } from './result.js';
-import { type ImagesBlock, imagesBlock, imageSizes, IMAGES_NOTE } from './images.js';
+import {
+  DEFAULT_IMAGE_SIZES,
+  type ImagesBlock,
+  imagesBlock,
+  imageSizes,
+  IMAGES_NOTE,
+} from './images.js';
 import { isTmdbError } from '../tmdb/errors.js';
 import { loadBasic, mediaTypeInput, type Title, titleImages, tvRegionInput } from './shared.js';
 import type { ToolModule } from './types.js';
@@ -82,21 +89,26 @@ function pageOf<T>(items: T[], limit: number, page: number) {
 
 /** At most this many TMDb lookups at once when adding images to airings. */
 const IMAGE_LOOKUPS_AT_ONCE = 6;
+/** Longest an answer waits for images. */
+const IMAGES_WAIT_MS = 4_000;
 
 type TitleImages = Pick<Title, 'posterPath' | 'backdropPath' | 'posterUrl'>;
 
 /**
  * Add each matched title's TMDb poster and backdrop to its airings. The guide carries TMDb ids
  * but no TMDb images, so each distinct title is looked up (cached as details, so repeats are
- * free). Best effort: a title TMDb can't answer for just has no image fields, and live TV still
- * answers if TMDb is down.
+ * free). Best effort: a title TMDb can't answer for just has no image fields. If TMDb is failing
+ * (anything but "no such title") or slow, the lookups stop and live TV answers with what it has.
  */
 async function withImages<T extends Airing>(
   context: ToolContext,
   airings: readonly T[],
 ): Promise<{ airings: (T & Partial<TitleImages>)[]; images: ImagesBlock; tmdbCalls: number }> {
-  const sizes = await imageSizes(context);
-  let calls = sizes.tmdbCalls;
+  let sizes = DEFAULT_IMAGE_SIZES;
+  let calls = 0;
+  /** Lookups TMDb hasn't answered yet; still running (and cached when they land) if we give up. */
+  let waiting = 0;
+  let stopped = false;
   const wanted = new Map<string, { id: number; type: 'movie' | 'tv' }>();
   for (const airing of airings) {
     if (airing.tmdb !== undefined) wanted.set(`${airing.tmdb.type}:${airing.tmdb.id}`, airing.tmdb);
@@ -104,8 +116,11 @@ async function withImages<T extends Airing>(
   const found = new Map<string, TitleImages>();
   const queue = [...wanted.entries()];
   const worker = async () => {
-    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    while (!stopped) {
+      const next = queue.shift();
+      if (next === undefined) return;
       const [key, tmdb] = next;
+      waiting += 1;
       try {
         const result = await loadBasic(context, tmdb.type, tmdb.id, context.defaults.language);
         if (!result.fromCache) calls += 1;
@@ -113,18 +128,37 @@ async function withImages<T extends Airing>(
       } catch (error) {
         if (!isTmdbError(error)) throw error;
         calls += 1;
+        if (error.kind !== 'not_found' && error.kind !== 'invalid') stopped = true;
+      } finally {
+        waiting -= 1;
       }
     }
   };
-  await Promise.all(Array.from({ length: IMAGE_LOOKUPS_AT_ONCE }, worker));
+  const load = async () => {
+    waiting += 1;
+    const result = await imageSizes(context).finally(() => (waiting -= 1));
+    sizes = result.sizes;
+    calls += result.tmdbCalls;
+    await Promise.all(Array.from({ length: IMAGE_LOOKUPS_AT_ONCE }, worker));
+  };
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, IMAGES_WAIT_MS);
+  });
+  try {
+    await Promise.race([load(), timeout]);
+  } finally {
+    stopped = true;
+    clearTimeout(timer);
+  }
   return {
     airings: airings.map((airing) => {
       const images =
         airing.tmdb === undefined ? undefined : found.get(`${airing.tmdb.type}:${airing.tmdb.id}`);
       return images === undefined ? airing : { ...airing, ...images };
     }),
-    images: imagesBlock(sizes.sizes),
-    tmdbCalls: calls,
+    images: imagesBlock(sizes),
+    tmdbCalls: calls + waiting,
   };
 }
 
@@ -165,8 +199,8 @@ export const liveTvTools: ToolModule = {
             .optional()
             .describe(
               'When: "now" (the default), a UK clock time today ("21:00", "9pm"), a day with ' +
-                'or without a time ("tomorrow 9pm", "friday 20:00", "tonight"), or an ISO ' +
-                'date-time ("2026-12-12T20:00", UK time without an offset).',
+                'or without a time ("tomorrow 9pm", "friday 20:00"), "tonight" (from 18:00, or now ' +
+                'if later), or an ISO date-time ("2026-12-12T20:00", UK time without an offset).',
             ),
           until: z
             .string()
@@ -232,14 +266,15 @@ export const liveTvTools: ToolModule = {
           let until: number | undefined;
           if (input.until !== undefined) {
             // A bare clock time is on `at`'s day, or the next one ("22:00" to "02:00"). A day
-            // word is relative to now, like `at`: "tomorrow 18:00" to "tomorrow 23:00".
+            // word is relative to now, like `at`: "tomorrow 18:00" to "tomorrow 23:00". A weekday
+            // is the first one from `at`: on a Saturday, "friday 20:00" to "saturday 01:00".
             if (isClockTime(input.until)) {
               until = parseWhen(input.until, at);
               if (until !== undefined && until <= at) {
                 until = parseWhen(input.until, at + 24 * HOUR);
               }
             } else {
-              until = parseWhen(input.until, now);
+              until = parseWhen(input.until, startsWithWeekday(input.until) ? at : now);
             }
             if (until === undefined || until <= at || until - at > 24 * HOUR) {
               throw new EpgError(
@@ -249,16 +284,19 @@ export const liveTvTools: ToolModule = {
             }
           }
 
+          // An empty list means no filter, the same as leaving it out.
+          const named = input.channels?.length ? input.channels : undefined;
+          const genres = input.genres?.length ? input.genres : undefined;
           const channels: RegionChannel[] = (
-            input.channels === undefined
+            named === undefined
               ? view.channels(region).filter((c) => c.type === input.type)
               : [
                   ...new Map(
-                    input.channels.map((c) => view.channel(region, c)).map((c) => [c.sid, c]),
+                    named.map((c) => view.channel(region, c)).map((c) => [c.sid, c]),
                   ).values(),
                 ]
           ).filter((c) => !input.free_to_air || isFreeToAir(c.name));
-          const inGenres = input.genres === undefined ? () => true : genreFilter(input.genres);
+          const inGenres = genres === undefined ? () => true : genreFilter(genres);
           const wanted = (p: Programme) =>
             (input.kind === 'any' || (input.kind === 'film' ? isFilm(p) : isEpisode(p))) &&
             inGenres(p.genres);
@@ -308,7 +346,7 @@ export const liveTvTools: ToolModule = {
           // first. Channels asked for by name are all answered. Same rule as tvAirings.
           const seen = new Set<string>();
           const shown =
-            input.channels !== undefined
+            named !== undefined
               ? rows
               : rows.filter((row) => {
                   const key = `${row.start}|${normalise(row.title)}`;
