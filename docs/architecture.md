@@ -44,7 +44,12 @@ quirks.
   - It fetches the manifest with `If-None-Match`, compares hashes and fetches only the changed
     files, with their ETags.
   - It drops days the manifest no longer lists.
-  - If a sync fails, it keeps the last good data and marks it stale. Nothing goes to disk.
+  - Calls get the guide in memory while a sync runs behind them. They wait only when nothing is
+    loaded yet or the guide hasn't been confirmed for 6 hours: at most 10 s from the start of the
+    sync, or 30 s for a live-TV tool's first load.
+  - If a sync fails, it keeps the last good data and marks it stale. Files it did fetch are kept
+    for the next attempt, but the view only changes once every file has loaded. Nothing goes to
+    disk.
 - `slim.ts` reduces each upstream programme to a lean `Programme`. It cleans "New:" prefixes and
   "..." truncation, drops placeholders, and drops a film match on an episode.
 - `EpgView` (`src/epg/view.ts`) is the read side:

@@ -51,7 +51,7 @@ export class EpgView {
   readonly #bySid = new Map<string, Programme[]>();
   readonly #byTmdb = new Map<string, Programme[]>();
 
-  /** `isStale` says whether the last sync failed (so this data is older than it should be). */
+  /** `isStale` says whether this data may be older than it should be. */
   constructor(data: EpgData, isStale: () => boolean = () => false) {
     this.asOf = data.generatedAt;
     this.#isStale = isStale;
@@ -156,7 +156,7 @@ export class EpgView {
     }
   }
 
-  /** True when the last sync failed and this is the last good data. */
+  /** True when the last sync failed, or this data hasn't been confirmed current for hours. */
   get stale(): boolean {
     return this.#isStale();
   }

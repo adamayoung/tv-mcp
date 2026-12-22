@@ -30,7 +30,7 @@ export interface AiringsResult {
   airings: Airing[];
   /** The EPG's `generatedAt`. */
   asOf: string;
-  /** Set when the last sync failed and this is older data. */
+  /** Set when the last sync failed, or none has succeeded for hours, and this is older data. */
   stale?: true;
 }
 

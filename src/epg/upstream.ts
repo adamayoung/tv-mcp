@@ -11,7 +11,11 @@ export const EPG_BASE_URL = 'https://epg.adam-young.co.uk/';
 export const FILE_PATH = /^(?:channels\.json|regions\.json|schedules\/\d{8}\.json)$/;
 
 export const Manifest = z.object({
-  dates: z.array(z.string().regex(/^\d{8}$/)).max(31),
+  // No days at all is a publisher fault: refusing it keeps the last good guide.
+  dates: z
+    .array(z.string().regex(/^\d{8}$/))
+    .min(1)
+    .max(31),
   files: z
     .array(
       z.object({
