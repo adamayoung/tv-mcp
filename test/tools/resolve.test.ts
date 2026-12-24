@@ -114,6 +114,8 @@ describe('resolveProviders', () => {
       ['Discovery', 524],
       ['ITV', 41],
       ['BritBox', 197],
+      ['Sky Cinema', 591],
+      ['NOW Cinema', 591],
     ])('resolves %s to %i', async (name, id) => {
       const { providers } = await resolveProviders(await live(), [name], 'tv', 'GB');
       expect(providers.map((p) => p.id)).toEqual([id]);

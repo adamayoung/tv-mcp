@@ -4,7 +4,13 @@ import { cleanTitle } from '../../src/epg/slim.js';
 import { EpgStore } from '../../src/epg/store.js';
 import { isEpgError } from '../../src/epg/types.js';
 import type { Programme } from '../../src/epg/slim.js';
-import { abbreviates, EpgView, nameMatches, nameTokens } from '../../src/epg/view.js';
+import {
+  abbreviates,
+  channelMatches,
+  EpgView,
+  nameMatches,
+  nameTokens,
+} from '../../src/epg/view.js';
 import { createLogger } from '../../src/util/logger.js';
 import { fakeEpg } from '../fakeEpg.js';
 
@@ -312,6 +318,121 @@ describe('channel names as people say them', () => {
       ).toBe(true);
     },
   );
+});
+
+describe('radio, Sky Cinema and timeshift names as people say them', () => {
+  // Sky's names and numbers in East Midlands HD, 24 December 2026.
+  const v = lineUp(
+    ['ITV1 HD', '103'],
+    ['5 HD', '105'],
+    ['Sky Comedy HD', '113'],
+    ['Crime+Inv HD', '139'],
+    ['Sky Sci-Fi HD', '145'],
+    ['5ACTION', '153'],
+    ['ITV1+1', '203'],
+    ['SkyPremiereHD', '301'],
+    ['Sky Christmas HD', '302'],
+    ['SkyAnimationHD', '303'],
+    ['SkyHallmark+HD', '310'],
+    ['Sky ScFi/HorHD', '311'],
+    ['Film4 HD', '313'],
+    ['Zee Cinema', '708'],
+    ['SkySpMainEvHD', '401'],
+    ['SkySp PL HD', '402'],
+    ['SkySp+ HD', '404'],
+    ['Cartoon Net HD', '601'],
+    ['CNN HD', '506'],
+    ['Together', '170'],
+    ['TRT World HD', '886'],
+    ['BBC NEWS HD', '503'],
+    ['BBC R1', '0101'],
+    ['BBC R2', '0102'],
+    ['BBC R4', '0104'],
+    ['BBC R5L', '0105'],
+    ['Radio X', '0111'],
+    ['BBC World Sv', '0113'],
+    ['BBC Asian Net', '0117'],
+    ['BBC R6 Music', '0118'],
+    ['BBC R4 Extra', '0123'],
+    ['BBC R1X', '0124'],
+    ['BBC R5SX', '0127'],
+    ['RTÉ Radio 1', '0131'],
+  );
+  const region = v.region('East Midlands HD');
+  const find = (input: string) => v.channel(region, input).name;
+  const list = (query: string) =>
+    v
+      .channels(region)
+      .filter((c) => channelMatches(c, query))
+      .map((c) => c.name);
+
+  it.each([
+    ['Radio 4', 'BBC R4'],
+    ['radio 2', 'BBC R2'],
+    ['Radio 1', 'BBC R1'],
+    ['BBC Radio 4', 'BBC R4'],
+    ['Radio 4 Extra', 'BBC R4 Extra'],
+    ['6 Music', 'BBC R6 Music'],
+    ['BBC 6 Music', 'BBC R6 Music'],
+    ['BBC Radio 6 Music', 'BBC R6 Music'],
+    ['5 Live', 'BBC R5L'],
+    ['Radio 5 Live', 'BBC R5L'],
+    ['BBC Radio 5 Live', 'BBC R5L'],
+    ['Radio 5', 'BBC R5L'],
+    ['5 Live Sports Extra', 'BBC R5SX'],
+    ['Radio 1Xtra', 'BBC R1X'],
+    ['1Xtra', 'BBC R1X'],
+    ['World Service', 'BBC World Sv'],
+    ['BBC World Service', 'BBC World Sv'],
+    ['Asian Network', 'BBC Asian Net'],
+    ['Sky Cinema Sci-Fi', 'Sky ScFi/HorHD'],
+    ['Sky Cinema Sci-Fi & Horror', 'Sky ScFi/HorHD'],
+    ['Sky Sci-Fi', 'Sky Sci-Fi HD'],
+    ['Sky Cinema Premiere', 'SkyPremiereHD'],
+    ['Sky Cinema Christmas', 'Sky Christmas HD'],
+    ['Sky Cinema Hallmark', 'SkyHallmark+HD'],
+    ['Sky Movies Animation', 'SkyAnimationHD'],
+    ['Sky Sports', 'SkySpMainEvHD'],
+    ['ITV+1', 'ITV1+1'],
+    ['ITV1 +1', 'ITV1+1'],
+    ['ITV', 'ITV1 HD'],
+    ['Crime and Investigation', 'Crime+Inv HD'],
+    ['Crime + Investigation', 'Crime+Inv HD'],
+    ['Crime & Investigation', 'Crime+Inv HD'],
+  ])('%s -> %s', (input, name) => {
+    expect(find(input)).toBe(name);
+  });
+
+  it('names the Sky Cinema channels when one is not in the guide', () => {
+    const error = errorOf(() => find('Sky Cinema Family'));
+    expect(isEpgError(error, 'invalid')).toBe(true);
+    expect(error.message).toContain('Sky Cinema channels: SkyPremiereHD (301), Sky Christmas HD');
+    expect(error.message).not.toContain('Film4');
+  });
+
+  it('lists the Sky Cinema channels for "sky cinema", which Sky leaves out of their names', () => {
+    const cinema = [
+      'SkyPremiereHD',
+      'Sky Christmas HD',
+      'SkyAnimationHD',
+      'SkyHallmark+HD',
+      'Sky ScFi/HorHD',
+    ];
+    expect(list('sky cinema')).toEqual(cinema);
+    expect(list('Sky Movies')).toEqual(cinema);
+    expect(list('cinema')).toEqual(['Zee Cinema']);
+  });
+
+  it('lists radio stations by their everyday names', () => {
+    expect(list('radio 4')).toEqual(['BBC R4', 'BBC R4 Extra']);
+    expect(list('6 music')).toEqual(['BBC R6 Music']);
+    expect(list('world service')).toEqual(['BBC World Sv']);
+  });
+
+  it('does not list a channel whose few letters merely occur in the query', () => {
+    expect(list('Cartoon Network')).toEqual(['Cartoon Net HD']);
+    expect(list('Together TV')).toEqual(['Together']);
+  });
 });
 
 describe('a channel with two numbers in one region', () => {

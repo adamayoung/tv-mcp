@@ -233,6 +233,57 @@ describe('EpgStore sync', () => {
   });
 });
 
+describe('EpgStore.keepFresh', () => {
+  it('loads the guide at startup and keeps checking it with no call made', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { epg, store, clock, lines } = setup();
+      const stop = store.keepFresh();
+      await vi.waitFor(() => expect(epg.state.requests).toEqual(FULL_SYNC));
+      await vi.waitFor(() => expect(lines.some((line) => line.includes('epg synced'))).toBe(true));
+
+      // Eight idle hours: the guide is checked every 10 minutes, so it never goes old.
+      for (let minute = 0; minute < 8 * 60; minute += 1) {
+        clock.now += 60_000;
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
+      const checks = epg.state.requests.slice(5);
+      expect(checks.length).toBe(48);
+      expect(new Set(checks)).toEqual(new Set(['GET /manifest.json (if-none-match)']));
+
+      // The first call after the idle spell gets a current guide at once, with nothing to wait for.
+      const before = epg.state.requests.length;
+      const view = await store.view();
+      expect(view.stale).toBe(false);
+      expect(epg.state.requests).toHaveLength(before);
+
+      stop();
+      clock.now += 60 * 60_000;
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(epg.state.requests).toHaveLength(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries a failed first load each minute without a call', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const { epg, store, clock } = setup();
+      epg.state.down = 500;
+      const stop = store.keepFresh();
+      await vi.waitFor(() => expect(epg.state.requests).toHaveLength(1));
+      epg.state.down = undefined;
+      clock.now += 60_000;
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(epg.state.requests.slice(1)).toEqual(FULL_SYNC));
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('EpgStore with a hanging host', () => {
   it('answers from the held guide while a refresh hangs', async () => {
     const epg = fakeEpg();

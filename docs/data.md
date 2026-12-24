@@ -35,6 +35,12 @@ in `adamayoung/popcorn-epg`, not worked around here.
 - A region also carries other regions' variants at high numbers (BBC One Lon HD on 951). So one
   showing appears several times: `tvAirings` keeps the lowest number.
 - `channelNumber` is an opaque string, and radio "0101" is not TV "101".
+- Sky Cinema's channels drop "Cinema" and are renamed for seasons and pop-ups (SkyPremiereHD,
+  Sky Christmas HD, IndianaJonesHD), so "Sky Cinema ..." goes by Sky's numbers, 301 to 311
+  (`SKY_CINEMA_NUMBERS` in `view.ts`, hand-kept). "Sky Cinema Sci-Fi" is Sky ScFi/HorHD (311)
+  there, not Sky Sci-Fi HD (145).
+- BBC radio is "BBC R4", "BBC R5L", "BBC R6 Music", "BBC World Sv": `bbcStation` in `view.ts`
+  maps "Radio 4", "5 Live" and "6 Music", and a station also answers without "BBC".
 
 **Programmes**
 
@@ -56,6 +62,9 @@ in `adamayoung/popcorn-epg`, not worked around here.
   Law & Order to a Western, and Daily Mass, Songs and Evening News rated 10/10.
 - These matches bring wrong genres, certificates and ratings with them, and radio programmes can
   carry bogus film ids.
+- Radio programmes are linked to TV series of the same name ("Midnight Mass" and "Today" on
+  Radio 4, "The Newsroom" on the World Service): 79 of 711 on 24 December 2026. `EpgView.airing`
+  leaves the match and its facts off every radio airing.
 - `slim.ts` drops a film match on anything with season or episode numbers. A one-word title with
   no episode numbers still gets through until popcorn-epg fixes its matcher.
 

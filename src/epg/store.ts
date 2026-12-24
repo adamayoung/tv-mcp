@@ -66,8 +66,8 @@ type Fetched<T> = { status: 'not_modified' } | { status: 'ok'; value: T; etag?: 
  * If-None-Match), compare each file's hash with the copy held, fetch only files that changed
  * (with If-None-Match on their last ETag), and drop days the manifest no longer lists.
  *
- * Lazy: the first live-TV call syncs, then at most once per `refreshMs`. Concurrent calls share
- * one sync. A failed sync keeps the last good data, marks it stale, and keeps the files it did
+ * Lazy unless `keepFresh()` is running (the server starts it): the first live-TV call syncs,
+ * then at most once per `refreshMs`. Concurrent calls share one sync. A failed sync keeps the last good data, marks it stale, and keeps the files it did
  * fetch for the next attempt. Nothing goes to disk.
  *
  * A slow or hanging host must not hold up answers: calls get the held guide while a sync runs, and
@@ -115,8 +115,20 @@ export class EpgStore implements LiveTvSource {
     return this.#current(this.#maxFirstLoadWaitMs);
   }
 
-  /** The held guide, starting a sync when one is due. `firstLoadWaitMs` applies with none held. */
-  async #current(firstLoadWaitMs: number): Promise<EpgView> {
+  /**
+   * Sync now and whenever one falls due, with no call needed: the guide loads at startup instead
+   * of on the first live-TV call, and a server left idle overnight doesn't answer the morning's
+   * first question from yesterday's copy. Returns a function that stops it.
+   */
+  keepFresh(): () => void {
+    this.#startDueSync();
+    const timer = setInterval(() => this.#startDueSync(), Math.min(this.#retryMs, this.#refreshMs));
+    timer.unref();
+    return () => clearInterval(timer);
+  }
+
+  /** Start a sync unless one is running or the last attempt was too recent. */
+  #startDueSync(): void {
     const interval = this.#view === undefined ? this.#retryMs : this.#refreshMs;
     if (this.#syncing === undefined && this.#now() - this.#lastAttempt >= interval) {
       this.#lastAttempt = this.#now();
@@ -125,6 +137,11 @@ export class EpgStore implements LiveTvSource {
       });
       this.#syncing = { done, startedAt: performance.now() };
     }
+  }
+
+  /** The held guide, starting a sync when one is due. `firstLoadWaitMs` applies with none held. */
+  async #current(firstLoadWaitMs: number): Promise<EpgView> {
+    this.#startDueSync();
     if (this.#view === undefined) await this.#waitForSync(firstLoadWaitMs);
     else if (this.#isOld()) await this.#waitForSync(this.#maxWaitMs);
     if (this.#view === undefined) {

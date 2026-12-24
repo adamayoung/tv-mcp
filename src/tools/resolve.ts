@@ -106,6 +106,9 @@ const PROVIDER_ALIASES: Record<string, string | string[]> = {
   five: ['5', 'my5'],
   my5: '5',
   now: 'now tv',
+  // Sky Cinema streams as NOW's Cinema membership: TMDb has no "Sky Cinema" of its own.
+  'sky cinema': 'now tv cinema',
+  'now cinema': 'now tv cinema',
   'apple tv plus': 'apple tv',
   disney: 'disney plus',
   paramount: 'paramount plus',

@@ -9,7 +9,7 @@ if (existsSync('.env')) process.loadEnvFile('.env');
 
 const config = loadConfig();
 const logger = createLogger({ level: config.logLevel });
-const app = createApp(config, { logger });
+const app = createApp(config, { logger, keepGuideFresh: true });
 
 const server = app.listen(config.port, config.host, () => {
   logger.info('tv-mcp listening', {

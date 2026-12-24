@@ -45,6 +45,62 @@ describe('parseWhen', () => {
     expect(parseWhen(text, NOW)).toBe(Date.parse(iso));
   });
 
+  it.each([
+    ['midnight', '2026-12-09T00:00:00Z'],
+    ['noon', '2026-12-09T12:00:00Z'],
+    ['midday', '2026-12-09T12:00:00Z'],
+    ['tomorrow midnight', '2026-12-10T00:00:00Z'],
+    ['friday noon', '2026-12-11T12:00:00Z'],
+    ['this morning', '2026-12-09T06:00:00Z'],
+    ['this afternoon', '2026-12-09T12:00:00Z'],
+    ['this evening', '2026-12-09T18:00:00Z'],
+    ['tomorrow morning', '2026-12-10T06:00:00Z'],
+    ['tomorrow afternoon', '2026-12-10T12:00:00Z'],
+    ['tomorrow evening', '2026-12-10T18:00:00Z'],
+    ['tomorrow night', '2026-12-10T18:00:00Z'],
+    ['Friday night', '2026-12-11T18:00:00Z'],
+    ['saturday evening', '2026-12-12T18:00:00Z'],
+    ['12 december', '2026-12-12T00:00:00Z'],
+    ['12th December 9pm', '2026-12-12T21:00:00Z'],
+    ['12 Dec 20:00', '2026-12-12T20:00:00Z'],
+    ['December 12', '2026-12-12T00:00:00Z'],
+    ['Dec 12th at 9pm', '2026-12-12T21:00:00Z'],
+    ['12 december 2026 9pm', '2026-12-12T21:00:00Z'],
+    ['friday 12 december 9pm', '2026-12-12T21:00:00Z'],
+    ['christmas eve', '2026-12-24T00:00:00Z'],
+    ['Christmas Day 3pm', '2026-12-25T15:00:00Z'],
+    ['christmas day evening', '2026-12-25T18:00:00Z'],
+    ['boxing day 8pm', '2026-12-26T20:00:00Z'],
+    ["New Year's Eve 11pm", '2026-12-31T23:00:00Z'],
+    ['new years day', '2027-01-01T00:00:00Z'],
+    ['2 january', '2027-01-02T00:00:00Z'],
+  ])('reads an everyday phrase: %s', (text, iso) => {
+    expect(parseWhen(text, NOW)).toBe(Date.parse(iso));
+  });
+
+  it('keeps a date just gone in this year, so the guide can say it is past', () => {
+    expect(parseWhen('8 december', NOW)).toBe(Date.parse('2026-12-08T00:00:00Z'));
+    expect(parseWhen('new years day', Date.parse('2027-01-01T12:00:00Z'))).toBe(
+      Date.parse('2027-01-01T00:00:00Z'),
+    );
+  });
+
+  it('reads "this evening" and "this morning" as now once they have started', () => {
+    const late = Date.parse('2026-12-09T21:30:00Z');
+    expect(parseWhen('this evening', late)).toBe(late);
+    // Another day's evening always starts at 18:00.
+    expect(parseWhen('tomorrow evening', late)).toBe(Date.parse('2026-12-10T18:00:00Z'));
+    // This morning is over by the afternoon: its start, not now.
+    expect(parseWhen('this morning', late)).toBe(Date.parse('2026-12-09T06:00:00Z'));
+  });
+
+  it.each(['31 february', 'december', '12 december soon', 'boxing', 'evening 9pm', '32 dec'])(
+    'still rejects %s',
+    (text) => {
+      expect(parseWhen(text, NOW)).toBeUndefined();
+    },
+  );
+
   it('reads a bare "tonight" as now once the evening has started', () => {
     const late = Date.parse('2026-12-09T21:30:00Z');
     expect(parseWhen('tonight', late)).toBe(late);
@@ -67,6 +123,12 @@ describe('parseDay', () => {
     ['Wednesday', '20261209'],
     ['friday', '20261211'],
     ['2026-12-12', '20261212'],
+    ['boxing day', '20261226'],
+    ['Christmas Day', '20261225'],
+    ['25th December', '20261225'],
+    ['tomorrow evening', '20261210'],
+    ['this evening', '20261209'],
+    ['midnight', '20261209'],
   ])('%s', (text, expected) => {
     expect(parseDay(text, NOW)).toBe(expected);
   });

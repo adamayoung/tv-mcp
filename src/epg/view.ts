@@ -242,7 +242,8 @@ export class EpgView {
    * League" -> "SkySp PL HD"). Failing those, the same with the name put Sky's way ("BBC 1" ->
    * "BBC One"), then without a closing "TV" or "Channel" ("Together TV" -> "Together"), then as a
    * name with letters left out ("Sky Documentaries" -> "SkyDocmntrsHD"). At each step TV wins
-   * over radio, then the lowest number.
+   * over radio, then the lowest number. Radio stations also go by what people call them ("Radio
+   * 4", "6 Music", "World Service"), and "Sky Cinema ..." looks among the Sky Cinema channels.
    */
   channel(region: Region, input: string): RegionChannel {
     const text = input.trim();
@@ -260,29 +261,68 @@ export class EpgView {
         );
       }
     }
+    // Sky Cinema's channels drop "Cinema" and change with the season, so they go by their block:
+    // "Sky Cinema Sci-Fi" is "Sky ScFi/HorHD" (311) there, not "Sky Sci-Fi HD" (145).
+    const cinema = SKY_CINEMA.exec(text);
+    if (cinema !== null) {
+      const block = list.filter(isSkyCinema);
+      const theme = (cinema[1] ?? '').trim();
+      const match = theme === '' ? undefined : block.find((c) => isCinemaTheme(c.name, theme));
+      if (match !== undefined) return match;
+      if (block.length > 0) {
+        const names = block.map((c) => `${c.name} (${c.number})`).join(', ');
+        throw new EpgError(
+          'invalid',
+          `No channel called "${text.slice(0, 64)}" in ${region.name}. Sky Cinema channels: ${names}.`,
+        );
+      }
+    }
     // TV before radio across every step, so "Gold" finds U&Gold HD before Gold Radio.
-    const pools = [list.filter((c) => c.type === 'tv'), list.filter((c) => c.type !== 'tv')];
+    const tv = list.filter((c) => c.type === 'tv');
+    const radio = list.filter((c) => c.type !== 'tv');
     // Each round is tried on TV, then on radio, before the next.
     const rounds: ((name: string) => boolean)[][] = [];
-    for (const query of queryVariants(text)) {
+    const steps = (query: string): ((name: string) => boolean)[] => {
       const wanted = compact(query);
       const words = nameTokens(query);
-      rounds.push([
+      return [
         (name) => wanted !== '' && channelKeys(name).includes(wanted),
         (name) => wanted !== '' && channelKeys(name).some((key) => key.startsWith(wanted)),
         (name) => words.length >= 2 && abbreviates(nameTokens(name), words),
-      ]);
-    }
+      ];
+    };
+    for (const query of queryVariants(text)) rounds.push(steps(query));
     const short = withoutSuffix(text);
     rounds.push([(name) => channelKeys(name).includes(short)]);
     const words = nameTokens(text);
     rounds.push([(name) => contracts(nameTokens(name), words)]);
-    for (const round of rounds) {
-      for (const pool of pools) {
-        for (const matches of round) {
-          const match = pool.find((c) => matches(c.name));
-          if (match !== undefined) return match;
+    const search = (pools: RegionChannel[][]): RegionChannel | undefined => {
+      for (const round of rounds) {
+        for (const pool of pools) {
+          for (const matches of round) {
+            const match = pool.find((c) => matches(c.name));
+            if (match !== undefined) return match;
+          }
         }
+      }
+      return undefined;
+    };
+    // A "+" asks for a timeshift or a "+" channel: "ITV+1" is "ITV1+1", not "ITV1 HD".
+    const plus = (pool: RegionChannel[]) => pool.filter((c) => c.name.includes('+'));
+    const found =
+      (text.includes('+') ? search([plus(tv), plus(radio)]) : undefined) ?? search([tv, radio]);
+    if (found !== undefined) return found;
+    // BBC stations go without "BBC": "World Service" is "BBC World Sv". Radio only, and last,
+    // so a bare "One" or "Four" stays unknown.
+    if (!/^bbc\b/i.test(text)) {
+      const bbc = `BBC ${text}`;
+      const bbcWords = nameTokens(bbc);
+      for (const matches of [
+        ...steps(bbc),
+        (name: string) => contracts(nameTokens(name), bbcWords),
+      ]) {
+        const match = radio.find((c) => matches(c.name));
+        if (match !== undefined) return match;
       }
     }
     const names = closest(
@@ -386,7 +426,19 @@ export class EpgView {
    * channel_schedule) leave the description out unless asked, to stay well under 10 KB a page.
    */
   airing(programme: Programme, channel: RegionChannel, withDescription = true): Airing {
-    const p = programme;
+    // The guide links radio programmes to TV series of the same name ("Midnight Mass" on Radio 4
+    // to the Netflix drama), so a radio airing carries no TMDb match or the facts it brought.
+    // The matching itself is fixed upstream.
+    const p: Programme =
+      channel.type === 'radio'
+        ? {
+            sid: programme.sid,
+            start: programme.start,
+            end: programme.end,
+            title: programme.title,
+            ...(programme.description === undefined ? {} : { description: programme.description }),
+          }
+        : programme;
     return {
       channel: channel.name,
       channelNumber: channel.number,
@@ -487,7 +539,10 @@ export function nameMatches(name: string, query: string): boolean {
   if (wanted !== '' && keys.some((key) => key.includes(wanted))) return true;
   if (keys.includes(withoutSuffix(query))) return true;
   const tokens = nameTokens(name);
-  return queryVariants(query).some((variant) => {
+  const variants = queryVariants(query);
+  // BBC stations go without "BBC": "world service" finds "BBC World Sv".
+  if (tokens[0] === 'bbc' && !/^bbc\b/i.test(query.trim())) variants.push(`BBC ${query}`);
+  return variants.some((variant) => {
     const start = compact(variant);
     if (start !== '' && keys.some((key) => key.startsWith(start))) return true;
     const words = nameTokens(variant);
@@ -497,6 +552,36 @@ export function nameMatches(name: string, query: string): boolean {
       return abbreviates(leading, words) || contracts(leading, words);
     });
   });
+}
+
+/**
+ * Sky Cinema's channels, by Sky's own numbering: they drop "Cinema" from their names and are
+ * renamed for seasons and pop-ups ("Sky Christmas HD", "IndianaJonesHD"), so the name can't say.
+ * Christmas24 (312) and Film4 (313) follow the block.
+ */
+const SKY_CINEMA_NUMBERS = { from: 301, to: 311 };
+const SKY_CINEMA = /^sky\s*(?:cinema|movies)\b(.*)$/i;
+
+function isSkyCinema(channel: RegionChannel): boolean {
+  if (channel.type !== 'tv' || !/^\d{3}$/.test(channel.number)) return false;
+  const number = Number(channel.number);
+  return number >= SKY_CINEMA_NUMBERS.from && number <= SKY_CINEMA_NUMBERS.to;
+}
+
+/**
+ * A list_channels filter on a channel: `nameMatches`, and "sky cinema" (which none of them is
+ * called) for the Sky Cinema channels, or one of them by its theme ("sky cinema sci-fi").
+ */
+export function channelMatches(channel: RegionChannel, query: string): boolean {
+  const cinema = SKY_CINEMA.exec(query.trim());
+  if (cinema === null) return nameMatches(channel.name, query);
+  const theme = (cinema[1] ?? '').trim();
+  return isSkyCinema(channel) && (theme === '' || isCinemaTheme(channel.name, theme));
+}
+
+/** A Sky Cinema channel by its theme, with or without "Sky": "Premiere", "Indiana Jones". */
+function isCinemaTheme(name: string, theme: string): boolean {
+  return nameMatches(name, `Sky ${theme}`) || nameMatches(name, theme);
 }
 
 /** A channel name's match keys: compact, and without UKTV's "U&" ("U&Dave HD" -> "dave"). */
@@ -514,6 +599,8 @@ const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five'];
 function queryVariants(text: string): string[] {
   // The "PL" of "SkySp PL HD" would pass for "plus", so this one goes by "SkySp+" alone.
   if (/^sky sports plus$/i.test(text)) return ['Sky Sports+'];
+  // Every Sky Sports channel shortens "Sky Sports"; the one people mean is Main Event.
+  if (/^sky sports$/i.test(text.trim())) return ['Sky Sports Main Event', text];
   const variants = [text];
   const inWords = text.replace(
     /^bbc\s*([1-4])\b/i,
@@ -528,7 +615,30 @@ function queryVariants(text: string): string[] {
   const channel = /^channel\s*(\d)$/i.exec(inDigits);
   if (channel?.[1] !== undefined && channel[1] !== '4') variants.push(channel[1]);
   if (/^sky cinema /i.test(text)) variants.push(text.replace(/^sky cinema /i, 'Sky '));
+  const station = bbcStation(inDigits);
+  if (station !== undefined) variants.push(station);
+  // "Crime and Investigation" is "Crime+Inv HD": the joining word isn't in Sky's name.
+  const joined = text.replace(/\s+(?:and|&|\+)\s+/gi, ' ');
+  if (joined !== text) variants.push(joined);
   return variants;
+}
+
+/**
+ * Sky's name for a BBC radio station said the everyday way: "Radio 4" and "BBC Radio 4" are "BBC
+ * R4", "5 Live" is "BBC R5L", "5 Live Sports Extra" "BBC R5SX", "6 Music" "BBC R6 Music" and
+ * "1Xtra" "BBC R1X".
+ */
+function bbcStation(text: string): string | undefined {
+  const said = /^(?:bbc\s+)?(?:radio\s*)?(\d)\s*(.*)$/i.exec(text.trim());
+  if (said === null) return undefined;
+  const digit = said[1] ?? '';
+  const rest = (said[2] ?? '').trim().toLowerCase();
+  const radio = /^(?:bbc\s+)?radio/i.test(text.trim());
+  if (rest === 'live') return `BBC R${digit}L`;
+  if (/^(?:live\s+)?sports?\s+extra$/.test(rest)) return `BBC R${digit}SX`;
+  if (rest === 'xtra') return `BBC R${digit}X`;
+  if (rest === 'music') return `BBC R${digit} Music`;
+  return radio ? `BBC R${digit}${rest === '' ? '' : ` ${said[2]?.trim() ?? ''}`}` : undefined;
 }
 
 /** The compact name without the "TV" or "Channel" that Sky leaves off: "Together TV" -> "together". */
@@ -572,10 +682,13 @@ export function abbreviates(name: readonly string[], query: readonly string[]): 
 /**
  * True when the channel name is the query with letters left out, its words perhaps run together:
  * "SkyDocmntrsHD" for "Sky Documentaries", "SkySp F'ball HD" for "Sky Sports Football". Every
- * query word must keep its first letter. Looser than `abbreviates`, so try that first.
+ * query word must keep its first letter, and the name at least half the query's letters. Looser
+ * than `abbreviates`, so try that first.
  */
 export function contracts(name: readonly string[], query: readonly string[]): boolean {
   const letters = name.join('');
+  // A name that keeps under half the letters isn't that channel: "CNN" for "Cartoon Network".
+  if (letters.length * 2 < query.join('').length) return false;
   const step = (at: number, q: number): boolean => {
     const word = query[q];
     if (word === undefined) return at === letters.length;
