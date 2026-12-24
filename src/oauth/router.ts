@@ -1,8 +1,3 @@
-import {
-  metadataHandler,
-  createOAuthMetadata,
-  mcpAuthRouter,
-} from '@modelcontextprotocol/server-legacy/auth';
 import express, { type Request, type RequestHandler, type Response, Router } from 'express';
 import { rateLimit as expressRateLimit } from 'express-rate-limit';
 import { z } from 'zod';
@@ -11,6 +6,7 @@ import { clientKey } from '../auth/middleware.js';
 import type { FailedAuthLimiter } from '../auth/rateLimiter.js';
 import type { OAuthConfig } from '../config.js';
 import type { Logger } from '../util/logger.js';
+import { oauthEndpoints, rateLimitOptions } from './endpoints.js';
 import { sendMessagePage, sendSignInFailedPage } from './loginPage.js';
 import { TvOAuthProvider, SIGNIN_TTL_SECONDS } from './provider.js';
 import { TokenSealer } from './sealer.js';
@@ -45,7 +41,7 @@ const CALLBACK_PATH = '/login/callback';
 /**
  * The server's own OAuth 2.1 authorization server. Sign-in is TMDb v4 user approval: the user
  * approves this server on themoviedb.org and the TMDb account that approved must be in
- * ALLOWED_USERS. The MCP SDK's router supplies the standard endpoints and metadata.
+ * ALLOWED_USERS. endpoints.ts has the standard endpoints and metadata.
  */
 export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
   const { config, isAllowed, tmdbAuth, limiter, logger } = options;
@@ -63,25 +59,7 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
     now: options.now,
   });
 
-  // express-rate-limit, keyed the same way as our own limiter (App Service appends ports to IPs).
-  const rateLimit = (limit: number) => ({
-    limit,
-    windowMs: 15 * 60 * 1000,
-    keyGenerator: (req: Request) => clientKey(req),
-    validate: false,
-  });
-
-  const metadata = createOAuthMetadata({ provider, issuerUrl: issuer });
-
   const router = Router();
-  // RFC 9207: we send `iss` on every authorization response (see withIssuer), and say so. ChatGPT
-  // only uses its stable callback URL for servers that do. Served ahead of the SDK's copy.
-  router.use(
-    '/.well-known/oauth-authorization-server',
-    metadataHandler({ ...metadata, authorization_response_iss_parameter_supported: true }),
-  );
-  router.use('/authorize', withIssuer(issuer.href));
-  router.use('/token', basicClientAuth);
   const loginDeps: LoginDeps = {
     provider,
     isAllowed,
@@ -95,31 +73,12 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
   // Each press asks TMDb for a request token with the server's own read token, and a sealed form
   // can be sent again until it expires, so cap it.
   const loginLimit = expressRateLimit({
-    ...rateLimit(30),
+    ...rateLimitOptions(30),
     handler: (req, res) => tooManyAttempts(loginDeps, clientKey(req), res),
   });
   router.post('/login', loginLimit, form, startHandler(loginDeps));
   router.get(`${CALLBACK_PATH}/:state`, callbackHandler(loginDeps));
-  router.use(
-    mcpAuthRouter({
-      provider,
-      issuerUrl: issuer,
-      resourceServerUrl: resource,
-      resourceName: RESOURCE_NAME,
-      authorizationOptions: { rateLimit: rateLimit(100) },
-      tokenOptions: { rateLimit: rateLimit(100) },
-      clientRegistrationOptions: { rateLimit: rateLimit(30), clientIdGeneration: false },
-    }),
-  );
-  // Clients that ignore the WWW-Authenticate pointer probe the root path too.
-  router.use(
-    '/.well-known/oauth-protected-resource',
-    metadataHandler({
-      resource: resource.href,
-      authorization_servers: [metadata.issuer],
-      resource_name: RESOURCE_NAME,
-    }),
-  );
+  router.use(oauthEndpoints({ provider, issuer, resource, resourceName: RESOURCE_NAME, logger }));
 
   return {
     router,
@@ -127,55 +86,6 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
     resourceMetadataUrl: new URL('/.well-known/oauth-protected-resource/mcp', issuer).href,
   };
 }
-
-/**
- * The SDK's /authorize sends error redirects without `iss`. RFC 9207 wants it on every response,
- * so add it to any redirect that lacks it.
- */
-function withIssuer(issuer: string): RequestHandler {
-  return (_req, res, next) => {
-    const redirect = res.redirect.bind(res) as (status: number, url: string) => void;
-    res.redirect = ((status: number, url: string) => {
-      if (URL.canParse(url)) {
-        const target = new URL(url);
-        if (!target.searchParams.has('iss')) target.searchParams.set('iss', issuer);
-        url = target.href;
-      }
-      redirect(status, url);
-    }) as Response['redirect'];
-    next();
-  };
-}
-
-/**
- * Accept `client_secret_basic`-style client authentication at /token. Our clients are public, so
- * there is no secret to check, but some clients put the client_id in a Basic header rather than
- * the form body, where the SDK looks for it. Copy it across.
- */
-const basicClientAuth: RequestHandler = (req, res, next) => {
-  express.urlencoded({ extended: false, limit: '64kb' })(req, res, (error?: unknown) => {
-    if (error !== undefined) {
-      next(error);
-      return;
-    }
-    const match = /^Basic[ \t]+([A-Za-z0-9+/]+={0,2})[ \t]*$/i.exec(
-      req.headers.authorization ?? '',
-    );
-    const body: unknown = req.body;
-    if (match?.[1] !== undefined && typeof body === 'object' && body !== null) {
-      const decoded = Buffer.from(match[1], 'base64').toString('utf8');
-      let clientId = '';
-      try {
-        clientId = decodeURIComponent(decoded.slice(0, Math.max(decoded.indexOf(':'), 0)));
-      } catch {
-        // Malformed escapes: leave the body alone and let the SDK reject the request.
-      }
-      const form = body as Record<string, unknown>;
-      if (clientId !== '' && form.client_id === undefined) form.client_id = clientId;
-    }
-    next();
-  });
-};
 
 interface LoginDeps {
   provider: TvOAuthProvider;

@@ -72,7 +72,8 @@ src/config.ts         env vars, validated with zod (PUBLIC_URL, OAUTH_TOKEN_KEY,
                       ALLOWED_USERS required; DEFAULT_* for region, language, TV region)
 src/http/app.ts       Express: /healthz, POST /mcp, request log, wiring (EpgStore, allow list)
 src/auth/             middleware.ts (bearer only), session.ts (TvSession), allowList.ts, limiters
-src/oauth/            stateless OAuth server; TMDb v4 user approval gates sign-in (tmdbAuth.ts)
+src/oauth/            stateless OAuth server: endpoints.ts (metadata, /register, /authorize, /token),
+                      router.ts (TMDb v4 user approval gates sign-in, tmdbAuth.ts), provider.ts
 src/audit/            one audit line per tool call
 src/tmdb/             api.ts (TmdbApi: GET, one 429 retry), errors.ts, urls.ts (bases, attribution)
 src/epg/              types.ts (Airing, EpgSource, EpgError: the contract the tools use)
