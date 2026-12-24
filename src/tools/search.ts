@@ -85,7 +85,9 @@ export const searchTools: ToolModule = {
           'takes. Use first for "where can I watch Severance?" (then where_to_watch), "tell ' +
           'me about Dune" (then title_details) or "what has Florence Pugh been in?" (then ' +
           'person). Set type to narrow the search, and year to pick between remakes. Set ' +
-          'my_services for "what can I watch with X in it" style lookups (people are left out).' +
+          'my_services to keep only the titles found that are watchable in the UK (people are ' +
+          "left out). It matches titles by name, not by who is in them: for an actor's films " +
+          'use person.' +
           IMAGES_NOTE,
         inputSchema: z.object({
           query: z.string().trim().min(1).max(200).describe('What to search for, e.g. "dune".'),

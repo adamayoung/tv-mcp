@@ -469,6 +469,36 @@ describe('find_on_tv', () => {
     expect(schedule.result.isError).toBeFalsy();
   });
 
+  it('takes everyday phrases for times and days', async () => {
+    const { call } = await setup();
+    const evening = await call('whats_on', { at: 'tomorrow evening' });
+    expect(evening.data.at).toBe('2026-12-10T18:00:00+00:00');
+    const late = await call('whats_on', { at: 'tonight', until: 'midnight' });
+    expect(late.result.isError).toBeFalsy();
+    expect(late.data).toMatchObject({
+      at: '2026-12-09T18:00:00+00:00',
+      until: '2026-12-10T00:00:00+00:00',
+    });
+    const dated = await call('channel_schedule', { channel: 'BBC One', date: '10th December' });
+    expect(dated.data.date).toBe('2026-12-10');
+    // A named day outside the guide's week says what the guide covers, not "bad format".
+    const boxing = await call('whats_on', { at: 'boxing day 8pm' });
+    expect(boxing.result.isError).toBe(true);
+    expect(boxing.text).toContain('The TV guide covers');
+  });
+
+  it('finds a radio station by its everyday name, without the TMDb match the guide gave it', async () => {
+    const { call, tmdb } = await setup();
+    const { data } = await call('channel_schedule', { channel: 'Radio 1', date: 'tomorrow' });
+    expect(data).toMatchObject({ channel: 'BBC R1', channelNumber: '0101' });
+    // The guide links "Benji B" on Radio 1 to a film of that name.
+    const show = rows(data).find((a) => a.title === 'Benji B');
+    expect(show).toBeDefined();
+    expect(show).not.toHaveProperty('tmdb');
+    expect(show).not.toHaveProperty('posterUrl');
+    expect(tmdb.state.requests.filter((r) => r.includes('495193'))).toEqual([]);
+  });
+
   it('keeps to free-to-air channels when asked', async () => {
     const { call } = await setup();
     const on = await call('whats_on', { free_to_air: true });

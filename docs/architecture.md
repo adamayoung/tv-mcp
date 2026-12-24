@@ -44,8 +44,9 @@ quirks.
 
 ## EPG (live TV)
 
-- `EpgStore` (`src/epg/store.ts`) syncs lazily on the first live-TV call, then at most every 10
-  minutes.
+- `EpgStore` (`src/epg/store.ts`) syncs at most every 10 minutes. The running server starts
+  `keepFresh()`, so the guide loads at startup and stays current while nobody calls; without it
+  (tests) the first live-TV call syncs.
   - It fetches the manifest with `If-None-Match`, compares hashes and fetches only the changed
     files, with their ETags.
   - It drops days the manifest no longer lists.

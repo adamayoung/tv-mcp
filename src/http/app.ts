@@ -42,6 +42,11 @@ export interface AppDependencies {
   cache?: TtlCache;
   /** The EPG source. Defaults to an EpgStore syncing the Popcorn EPG through `fetch`. */
   epg?: EpgSource;
+  /**
+   * Load the default EpgStore's guide at startup and keep it current in the background, instead
+   * of on the first live-TV call. The running server sets it; tests leave it off.
+   */
+  keepGuideFresh?: boolean;
 }
 
 export function createApp(config: Config, deps: AppDependencies): Express {
@@ -51,14 +56,17 @@ export function createApp(config: Config, deps: AppDependencies): Express {
   const cache = deps.cache ?? new TtlCache({ now: deps.now });
   const now = deps.now ?? Date.now;
   // One process-wide store: the guide is public data shared by every caller.
-  const epg =
-    deps.epg ??
-    new EpgStore({
+  let epg = deps.epg;
+  if (epg === undefined) {
+    const store = new EpgStore({
       fetch: fetchImpl,
       logger: logger.child({ component: 'epg' }),
       defaultTvRegion: config.defaults.tvRegion,
       now,
     });
+    if (deps.keepGuideFresh === true) store.keepFresh();
+    epg = store;
+  }
   const isAllowed = allowList(config.allowedUsers);
   const limiter =
     deps.limiter ??

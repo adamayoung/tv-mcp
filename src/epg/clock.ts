@@ -39,10 +39,12 @@ export function isoDate(date: string): string {
 }
 
 /**
- * A time the model asked for: "now", a London clock time today ("21:00", "9pm", "9:30 pm"), a
- * day ("tomorrow", "friday", yyyy-MM-dd) with or without a clock time ("tomorrow 9pm", "friday at
- * 20:00"), "tonight" (18:00, or now once that has passed), or an ISO 8601 date-time (London time
- * when it has no offset). Returns ms since epoch, or undefined when the text isn't a time.
+ * A time the model asked for: "now", a London clock time today ("21:00", "9pm", "9:30 pm",
+ * "midnight", "noon"), a day ("tomorrow", "friday", "boxing day", "25 december", yyyy-MM-dd) with
+ * or without a clock time or part of the day ("tomorrow 9pm", "friday at 20:00", "saturday
+ * evening"), "tonight" or "this evening" (18:00, or now once that has passed), or an ISO 8601
+ * date-time (London time when it has no offset). Returns ms since epoch, or undefined when the
+ * text isn't a time.
  */
 export function parseWhen(text: string, now: number): number | undefined {
   const value = text.trim().toLowerCase();
@@ -58,19 +60,32 @@ export function parseWhen(text: string, now: number): number | undefined {
     const ms = Date.parse(value.toUpperCase());
     return Number.isNaN(ms) ? undefined : ms;
   }
-  // A day, then optionally a clock time: "tomorrow 9pm", "friday, at 20:00", "2026-12-12 9pm".
-  const split = /^(\S+?),?(?:\s+(?:at\s+)?(.+))?$/.exec(value);
-  if (split === null) return undefined;
-  const date = dayOf(split[1] ?? '', now);
-  if (date === undefined) return undefined;
-  if (split[2] === undefined) {
-    return split[1] === 'tonight'
-      ? Math.max(londonTime(...dateParts(date), 18), now)
-      : londonMidnight(date);
+  // A day, then optionally a clock time or part of the day: "tomorrow 9pm", "friday, at 20:00",
+  // "2026-12-12 9pm", "boxing day evening".
+  const day = leadingDay(value, now);
+  if (day === undefined) return undefined;
+  const { date } = day;
+  const rest = day.rest.replace(/^,?\s*(?:at\s+)?/, '');
+  const part = rest === '' && day.word === 'tonight' ? 'night' : rest;
+  const hours = DAY_PARTS[part];
+  if (hours !== undefined) {
+    const start = londonTime(...dateParts(date), hours[0]);
+    const end = londonTime(...dateParts(date), hours[1]);
+    // Part of today that has begun means from now: nobody asks for what has finished.
+    return now > start && now < end ? now : start;
   }
-  const time = parseClock(split[2]);
+  if (rest === '') return londonMidnight(date);
+  const time = parseClock(rest);
   return time === undefined ? undefined : londonTime(...dateParts(date), ...time);
 }
+
+/** Parts of a day as London hours [from, to). "night" is the evening, as in "tonight". */
+const DAY_PARTS: Record<string, [number, number] | undefined> = {
+  morning: [6, 12],
+  afternoon: [12, 18],
+  evening: [18, 24],
+  night: [18, 24],
+};
 
 /** Whether `text` is a bare clock time ("23:00", "11pm"), with no day. */
 export function isClockTime(text: string): boolean {
@@ -82,8 +97,14 @@ export function startsWithWeekday(text: string): boolean {
   return WEEKDAYS.includes(/^[a-z]+/.exec(text.trim().toLowerCase())?.[0] ?? '');
 }
 
-/** "21:00", "9pm", "9:30 pm" -> [hour, minute], or undefined. A bare "9" is not a time. */
+/**
+ * "21:00", "9pm", "9:30 pm", "midnight", "noon" -> [hour, minute], or undefined. A bare "9" is
+ * not a time.
+ */
 function parseClock(text: string): [number, number] | undefined {
+  const named = text.trim();
+  if (named === 'midnight') return [0, 0];
+  if (named === 'noon' || named === 'midday') return [12, 0];
   const clock = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/.exec(text.trim());
   if (clock === null) return undefined;
   let hour = Number(clock[1]);
@@ -100,21 +121,101 @@ function parseClock(text: string): [number, number] | undefined {
 
 /**
  * A day the model asked for: "today", "tomorrow", a weekday name (the next one, today included),
- * or `yyyy-MM-dd`, optionally with a time ("friday 20:00", whose day is used). Returns
- * `yyyyMMdd`, or undefined.
+ * a named day ("boxing day"), a date ("25 december") or `yyyy-MM-dd`, optionally with a time
+ * ("friday 20:00", whose day is used). Returns `yyyyMMdd`, or undefined.
  */
 export function parseDay(text: string, now: number): string | undefined {
   const value = text.trim().toLowerCase();
-  const day = dayOf(value, now);
-  if (day !== undefined) return day;
   const when = parseWhen(value, now);
-  return when === undefined || value === 'now' ? undefined : londonDate(when);
+  if (when === undefined || value === 'now') return undefined;
+  // "tonight" late in the evening is now, which is still today.
+  return leadingDay(value, now)?.date ?? londonDate(when);
+}
+
+/** Days people name, as [month, day]. */
+const NAMED_DAYS: [pattern: RegExp, month: number, day: number][] = [
+  [/^(?:christmas|xmas) eve\b/, 12, 24],
+  [/^(?:christmas|xmas)(?: day)?\b/, 12, 25],
+  [/^boxing day\b/, 12, 26],
+  [/^(?:new year'?s eve|nye)\b/, 12, 31],
+  [/^new year'?s day\b/, 1, 1],
+];
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MONTH = String.raw`(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*`;
+const ORDINAL = String.raw`(\d{1,2})(?:st|nd|rd|th)?`;
+const YEAR = String.raw`(?:,?\s+(\d{4})(?![\d:]))?`;
+/** "25 december", "friday 25th of dec 2026": the weekday is only decoration. */
+const DAY_MONTH = new RegExp(
+  String.raw`^(?:[a-z]+day,?\s+)?${ORDINAL}\s+(?:of\s+)?${MONTH}${YEAR}`,
+);
+/** "december 25", "Dec 25th, 2026". */
+const MONTH_DAY = new RegExp(String.raw`^(?:[a-z]+day,?\s+)?${MONTH}\s+${ORDINAL}${YEAR}`);
+
+/** A day this long gone is meant for next year ("2 january" asked in December). */
+const LONG_GONE_MS = 30 * 86_400_000;
+
+/**
+ * The day that starts `value` and what follows it: "boxing day 8pm" -> 26 December, "8pm".
+ * `word` is the day when it was a single word ("tonight").
+ */
+function leadingDay(
+  value: string,
+  now: number,
+): { date: string; rest: string; word?: string } | undefined {
+  for (const [pattern, month, day] of NAMED_DAYS) {
+    const match = pattern.exec(value);
+    if (match === null) continue;
+    const date = monthDay(month, day, undefined, now);
+    return date === undefined ? undefined : { date, rest: value.slice(match[0].length).trim() };
+  }
+  const dayFirst = DAY_MONTH.exec(value);
+  const monthFirst = dayFirst === null ? MONTH_DAY.exec(value) : null;
+  const dated = dayFirst ?? monthFirst;
+  if (dated !== null) {
+    const [day, month] = dayFirst !== null ? [dated[1], dated[2]] : [dated[2], dated[1]];
+    const date = monthDay(
+      MONTHS.indexOf(month ?? '') + 1,
+      Number(day),
+      dated[3] === undefined ? undefined : Number(dated[3]),
+      now,
+    );
+    return date === undefined ? undefined : { date, rest: value.slice(dated[0].length).trim() };
+  }
+  // "this evening" is this day's evening.
+  const split = /^(\S+?)(?:,|\s|$)(.*)$/.exec(value);
+  const word = split?.[1] ?? '';
+  const date = word === 'this' ? londonDate(now) : dayOf(word, now);
+  if (date === undefined || split === null) return undefined;
+  const rest = (split[2] ?? '').trim();
+  // "this" needs its part of the day: "this 9pm" is not a time.
+  if (word === 'this' && DAY_PARTS[rest] === undefined) return undefined;
+  return { date, rest, word };
+}
+
+/** A real month and day as `yyyyMMdd`: in `year`, else this year, or next once it is long gone. */
+function monthDay(
+  month: number,
+  day: number,
+  year: number | undefined,
+  now: number,
+): string | undefined {
+  const build = (y: number) => {
+    const at = new Date(Date.UTC(y, month - 1, day));
+    if (month < 1 || at.getUTCMonth() !== month - 1 || at.getUTCDate() !== day) return undefined;
+    return `${y}${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}`;
+  };
+  if (year !== undefined) return build(year);
+  const thisYear = Number(londonDate(now).slice(0, 4));
+  const date = build(thisYear);
+  if (date === undefined) return undefined;
+  return now - londonMidnight(date) > LONG_GONE_MS ? build(thisYear + 1) : date;
 }
 
 /** One day word or date -> `yyyyMMdd`. */
 function dayOf(value: string, now: number): string | undefined {
   const today = londonDate(now);
-  if (value === '' || value === 'today' || value === 'tonight') return today;
+  if (value === 'today' || value === 'tonight') return today;
   if (value === 'tomorrow') return nextDate(today);
   const wanted = WEEKDAYS.indexOf(value);
   if (wanted >= 0) {

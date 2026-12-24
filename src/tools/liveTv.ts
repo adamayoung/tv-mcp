@@ -14,7 +14,7 @@ import { isLiveTvSource } from '../epg/store.js';
 import { type Airing, EpgError } from '../epg/types.js';
 import type { EpgView, Region, RegionChannel } from '../epg/view.js';
 import { isFreeToAir } from '../epg/freeToAir.js';
-import { nameMatches } from '../epg/view.js';
+import { channelMatches } from '../epg/view.js';
 import type { ToolContext } from '../mcp/context.js';
 import { londonIso } from '../time.js';
 import { jsonResult, READ_ONLY, runTool } from './result.js';
@@ -198,17 +198,19 @@ export const liveTvTools: ToolModule = {
             .max(40)
             .optional()
             .describe(
-              'When: "now" (the default), a UK clock time today ("21:00", "9pm"), a day with ' +
-                'or without a time ("tomorrow 9pm", "friday 20:00"), "tonight" (from 18:00, or now ' +
-                'if later), or an ISO date-time ("2026-12-12T20:00", UK time without an offset).',
+              'When: "now" (the default), a UK clock time today ("21:00", "9pm", "noon"), a day ' +
+                'with or without a time or part of the day ("tomorrow 9pm", "friday 20:00", ' +
+                '"saturday evening", "boxing day 8pm", "25 december 15:00"), "tonight" or "this ' +
+                'evening" (from 18:00, or now if later), or an ISO date-time ("2026-12-12T20:00", ' +
+                'UK time without an offset).',
             ),
           until: z
             .string()
             .max(40)
             .optional()
             .describe(
-              'End of a window (same formats; a clock time earlier than `at` is the next day). ' +
-                'At most 24 hours after `at`.',
+              'End of a window (same formats; a clock time earlier than `at`, or "midnight", ' +
+                'is the next day). At most 24 hours after `at`.',
             ),
           channels: z
             .array(z.string().min(1).max(64))
@@ -393,14 +395,17 @@ export const liveTvTools: ToolModule = {
             .string()
             .min(1)
             .max(64)
-            .describe('Channel name ("BBC One", "Film4") or number ("101", radio "0101").'),
+            .describe(
+              'Channel name ("BBC One", "Film4", "Radio 4") or number ("101", radio "0101").',
+            ),
           date: z
             .string()
             .max(40)
             .optional()
             .describe(
-              'Day: "today" (the default), "tomorrow", a weekday ("friday"), yyyy-MM-dd, or any ' +
-                'time whats_on takes ("friday 20:00" means Friday).',
+              'Day: "today" (the default), "tomorrow", a weekday ("friday"), a date ("25 ' +
+                'december", "boxing day", yyyy-MM-dd), or any time whats_on takes ("friday 20:00" ' +
+                'means Friday).',
             ),
           tv_region: tvRegionInput,
           details: z
@@ -418,7 +423,8 @@ export const liveTvTools: ToolModule = {
           if (date === undefined) {
             throw new EpgError(
               'invalid',
-              '`date` must be "today", "tomorrow", a weekday or yyyy-MM-dd.',
+              '`date` must be "today", "tomorrow", a weekday, a date such as "25 december" or ' +
+                'yyyy-MM-dd.',
             );
           }
           if (!view.dates.includes(date)) throw new EpgError('invalid', coverage(view).text);
@@ -624,7 +630,7 @@ export const liveTvTools: ToolModule = {
           const channels = view
             .channels(region)
             .filter((c) => c.type === input.type)
-            .filter((c) => input.query === undefined || nameMatches(c.name, input.query))
+            .filter((c) => input.query === undefined || channelMatches(c, input.query))
             .map((c) => ({ number: c.number, name: c.name, ...(c.hd ? { hd: true } : {}) }));
           const paged = pageOf(channels, input.limit, input.page);
           return jsonResult(
