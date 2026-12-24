@@ -16,7 +16,11 @@ quirks.
      finish a sign-in that someone else approved.
    - The tools never act as the user. They use the server's `TMDB_ACCESS_TOKEN`.
 3. **MCP** (`src/mcp/server.ts`). A fresh `McpServer` is built for each request (stateless
-   Streamable HTTP). It carries a `ToolContext` (`src/mcp/context.ts`) holding the session,
+   Streamable HTTP). Two kinds of client share `POST /mcp` (`src/http/app.ts` picks per request):
+   protocol revisions up to 2025-11-25, which open with `initialize`, get plain JSON answers from
+   the SDK's Node transport; revision 2026-07-28, which describes itself in every request, goes
+   to the SDK's `createMcpHandler`. Both get the same tools, limits and audit line.
+   It carries a `ToolContext` (`src/mcp/context.ts`) holding the session,
    `TmdbApi`, the shared cache, the EPG source, defaults, the clock and the logger.
    `wrapToolCalls` applies the per-account rate limits (`READ_CALLS_PER_MINUTE` / `_HOUR`) and
    writes one audit line per call.

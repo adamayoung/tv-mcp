@@ -29,7 +29,12 @@ export function createMcpServer(
 ): McpServer {
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
-    { instructions: SERVER_INSTRUCTIONS },
+    {
+      instructions: SERVER_INSTRUCTIONS,
+      // The tools never change while we run. Saying so also means a client's
+      // `subscriptions/listen` ends at once, instead of holding a connection open for nothing.
+      capabilities: { tools: { listChanged: false } },
+    },
   );
   wrapToolCalls(server, context, options.limiter);
   for (const module of modules) {
