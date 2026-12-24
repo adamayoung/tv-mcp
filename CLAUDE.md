@@ -1,7 +1,8 @@
 # CLAUDE.md
 
 Read-only MCP server for movies, TV and where to watch them in the UK, served over the MCP
-Streamable HTTP transport. TypeScript, ESM, Node >= 22, official `@modelcontextprotocol/sdk`,
+Streamable HTTP transport. TypeScript, ESM, Node >= 22, the official MCP TypeScript SDK v2
+(`@modelcontextprotocol/server`, `/node`, `/express`; `/client` in tests and the smoke script),
 Express 5, zod 4, vitest. Modelled on `adamayoung/tado-mcp`. Data: TMDb (v3, the server's read
 token) and the Popcorn EPG (`https://epg.adam-young.co.uk`, static JSON, no auth). `README.md` has
 the user-facing docs; `docs/architecture.md` how the parts fit, `docs/data.md` the upstream data
@@ -96,7 +97,7 @@ docs/                 architecture.md (how it fits together), data.md (TMDb and 
 
 - Register in `register(server, context)` with a snake_case name, `title`, a description that
   says when to use it with short example questions (and which sibling tool to use instead), a
-  raw zod `inputSchema` (`.describe()` every field, bound sizes) and `READ_ONLY`. List the module
+  `z.object()` `inputSchema` (`.describe()` every field, bound sizes) and `READ_ONLY`. List the module
   in `src/tools/index.ts`; keep the README table in the same order (`test/readme.test.ts`).
 - Wrap the body in `runTool(context, name, async () => ...)` and return `jsonResult(data,
 details)`; `details` are audit facts (counts, `tmdbCalls`). Never queries or ids in audit.

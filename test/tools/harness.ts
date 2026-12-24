@@ -1,5 +1,4 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { TvSession } from '../../src/auth/session.js';
 import { TtlCache } from '../../src/cache.js';
 import { type EpgSource, unavailableEpg } from '../../src/epg/types.js';

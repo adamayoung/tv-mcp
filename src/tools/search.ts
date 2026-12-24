@@ -87,7 +87,7 @@ export const searchTools: ToolModule = {
           'person). Set type to narrow the search, and year to pick between remakes. Set ' +
           'my_services for "what can I watch with X in it" style lookups (people are left out).' +
           IMAGES_NOTE,
-        inputSchema: {
+        inputSchema: z.object({
           query: z.string().trim().min(1).max(200).describe('What to search for, e.g. "dune".'),
           type: z
             .enum(['all', 'movie', 'tv', 'person'])
@@ -103,7 +103,7 @@ export const searchTools: ToolModule = {
           ...myServicesInputs,
           page: pageInput,
           language: languageInput,
-        },
+        }),
         annotations: READ_ONLY,
       },
       (input) =>

@@ -221,13 +221,13 @@ export const titleTools: ToolModule = {
           'seasons of The Bear are there?". For every way to watch (rent, buy, free), use ' +
           'where_to_watch.' +
           IMAGES_NOTE,
-        inputSchema: {
+        inputSchema: z.object({
           id: tmdbIdInput,
           type: mediaTypeInput,
           region: regionInput,
           language: languageInput,
           tv_region: tvRegionInput,
-        },
+        }),
         annotations: READ_ONLY,
       },
       ({ id: tmdbId, type, region, language, tv_region }) =>
@@ -307,7 +307,7 @@ export const titleTools: ToolModule = {
           'Severance?", "is Dune on Netflix?", "can I rent Oppenheimer?". Get the id from ' +
           'search first. Set all_regions to see which countries stream it. For what a service ' +
           'has in general ("what\'s good on Prime?"), use browse_provider instead.',
-        inputSchema: {
+        inputSchema: z.object({
           id: tmdbIdInput,
           type: mediaTypeInput,
           region: regionInput,
@@ -319,7 +319,7 @@ export const titleTools: ToolModule = {
                 'of one.',
             ),
           tv_region: tvRegionInput,
-        },
+        }),
         annotations: READ_ONLY,
       },
       ({ id: tmdbId, type, region, all_regions, tv_region }) =>

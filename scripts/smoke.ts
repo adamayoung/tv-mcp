@@ -18,15 +18,18 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
-import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {
+  Client,
+  UnauthorizedError,
+  StreamableHTTPClientTransport,
+} from '@modelcontextprotocol/client';
 import type {
+  OAuthClientProvider,
+  OAuthDiscoveryState,
   OAuthClientInformationMixed,
   OAuthClientMetadata,
   OAuthTokens,
-} from '@modelcontextprotocol/sdk/shared/auth.js';
+} from '@modelcontextprotocol/client';
 
 const out = (line = '') => process.stdout.write(`${line}\n`);
 const fail = (message: string): never => {
@@ -89,34 +92,33 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
   out(clip(text));
 }
 
-/** Waits for the sign-in redirect on 127.0.0.1 and hands back the authorization code. */
+/** Waits for the sign-in redirect on 127.0.0.1 and hands back its parameters (`code`, `iss`). */
 async function loopbackListener() {
   const expectedState = randomBytes(16).toString('base64url');
-  let resolveCode: (code: string) => void = () => undefined;
-  let rejectCode: (error: Error) => void = () => undefined;
-  const code = new Promise<string>((resolve, reject) => {
-    resolveCode = resolve;
-    rejectCode = reject;
+  let resolveCallback: (params: URLSearchParams) => void = () => undefined;
+  let rejectCallback: (error: Error) => void = () => undefined;
+  const callback = new Promise<URLSearchParams>((resolve, reject) => {
+    resolveCallback = resolve;
+    rejectCallback = reject;
   });
   const server = createServer((req, res) => {
     const params = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams;
-    const received = params.get('code');
-    const ok = received !== null && params.get('state') === expectedState;
+    const ok = params.has('code') && params.get('state') === expectedState;
     res.writeHead(ok ? 200 : 400, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(ok ? 'Signed in. You can close this tab.' : 'Sign-in failed. Check the terminal.');
-    if (ok) resolveCode(received);
-    else rejectCode(new Error(`sign-in failed: ${params.get('error') ?? 'bad redirect'}`));
+    if (ok) resolveCallback(params);
+    else rejectCallback(new Error(`sign-in failed: ${params.get('error') ?? 'bad redirect'}`));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   const timer = setTimeout(
-    () => rejectCode(new Error('timed out waiting for sign-in')),
+    () => rejectCallback(new Error('timed out waiting for sign-in')),
     SIGN_IN_TIMEOUT_MS,
   );
   return {
     redirectUrl: `http://127.0.0.1:${port}/callback`,
     state: expectedState,
-    code,
+    callback,
     close: () => {
       clearTimeout(timer);
       server.close();
@@ -141,6 +143,7 @@ class SmokeAuth implements OAuthClientProvider {
   #client: OAuthClientInformationMixed | undefined;
   #tokens: OAuthTokens | undefined;
   #verifier = '';
+  #discovery: OAuthDiscoveryState | undefined;
 
   constructor(
     readonly redirectUrl: string,
@@ -183,6 +186,12 @@ class SmokeAuth implements OAuthClientProvider {
   codeVerifier() {
     return this.#verifier;
   }
+  saveDiscoveryState(state: OAuthDiscoveryState) {
+    this.#discovery = state;
+  }
+  discoveryState() {
+    return this.#discovery;
+  }
 }
 
 async function connect(): Promise<Client> {
@@ -206,7 +215,7 @@ async function connect(): Promise<Client> {
     } catch (error) {
       if (!(error instanceof UnauthorizedError)) throw error;
     }
-    await first.finishAuth(await listener.code);
+    await first.finishAuth(await listener.callback);
     await client.connect(new StreamableHTTPClientTransport(url, { authProvider: auth }));
     out('Signed in.');
     return client;
