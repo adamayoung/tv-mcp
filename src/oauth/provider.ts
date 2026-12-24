@@ -1,20 +1,11 @@
-import type {
-  AuthInfo,
-  OAuthClientInformationFull,
-  OAuthTokens,
-} from '@modelcontextprotocol/server';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import {
-  InvalidClientMetadataError,
-  InvalidGrantError,
-  InvalidRequestError,
-  InvalidTargetError,
-  InvalidTokenError,
-} from '@modelcontextprotocol/server-legacy/auth';
-import type {
-  OAuthRegisteredClientsStore,
-  AuthorizationParams,
-  OAuthServerProvider,
-} from '@modelcontextprotocol/server-legacy/auth';
+  type OAuthClientInformationFull,
+  type OAuthClientMetadata,
+  OAuthError,
+  OAuthErrorCode,
+  type OAuthTokens,
+} from '@modelcontextprotocol/server';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { auditAuth } from '../audit/audit.js';
@@ -31,7 +22,7 @@ export const SIGNIN_TTL_SECONDS = 15 * 60;
 const MAX_REDIRECT_URIS = 5;
 /** Longest client `state` we carry: it rides in the callback URL and a 4 KB cookie. */
 const MAX_STATE_CHARS = 1024;
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+export const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 // Payloads inside sealed tokens. Short keys keep the tokens small.
 const ClientPayload = z.object({
@@ -71,6 +62,16 @@ const RefreshPayload = AccessPayload;
 
 export type AuthorizationRequest = z.infer<typeof RequestPayload>;
 
+/** What a client asks for at /authorize. */
+export interface AuthorizationParams {
+  redirectUri: string;
+  /** PKCE S256 challenge. */
+  codeChallenge: string;
+  state?: string;
+  /** RFC 8707 resource indicator. */
+  resource?: URL;
+}
+
 /** The result of a completed sign-in, ready to become an authorization code. */
 export interface SignedIn {
   /** TMDb v4 account id. */
@@ -92,7 +93,7 @@ export interface TvOAuthProviderOptions {
 }
 
 /**
- * A stateless OAuth 2.1 authorization server for the MCP SDK's `mcpAuthRouter`.
+ * A stateless OAuth 2.1 authorization server, behind the endpoints in endpoints.ts.
  *
  * Nothing is stored. A registered client's id is its own sealed metadata; a sign-in waiting on TMDb
  * travels in the callback URL and a cookie; authorization codes and tokens are sealed envelopes
@@ -107,7 +108,7 @@ export interface TvOAuthProviderOptions {
  * re-checked on every refresh, so a leaked refresh token is ended by removing the account from
  * ALLOWED_USERS or rotating OAUTH_TOKEN_KEY.
  */
-export class TvOAuthProvider implements OAuthServerProvider {
+export class TvOAuthProvider {
   readonly #sealer: TokenSealer;
   readonly #resource: string;
   readonly #redirectUris: readonly string[];
@@ -129,27 +130,27 @@ export class TvOAuthProvider implements OAuthServerProvider {
     this.#used = new UsedTokens({ now: this.#now });
   }
 
-  get clientsStore(): OAuthRegisteredClientsStore {
-    return {
-      getClient: (clientId) => this.#client(clientId),
-      registerClient: (client) => {
-        const uris = client.redirect_uris;
-        if (uris.length === 0 || uris.length > MAX_REDIRECT_URIS) {
-          throw new InvalidClientMetadataError(`Register 1 to ${MAX_REDIRECT_URIS} redirect_uris`);
-        }
-        for (const uri of uris) {
-          if (!this.isAllowedRedirectUri(uri)) {
-            throw new InvalidClientMetadataError(`redirect_uri not allowed: ${uri.slice(0, 200)}`);
-          }
-        }
-        const name = client.client_name?.slice(0, 100);
-        const iat = this.#seconds();
-        const clientId = this.#sealer.seal('client', { r: uris, n: name, iat });
-        // Every client is public: PKCE protects the code, and a secret derived from a stateless
-        // id would protect nothing.
-        return this.#clientInfo(clientId, { r: uris, n: name, iat });
-      },
-    };
+  /** Register a client (RFC 7591). Its id is its own metadata, sealed. */
+  registerClient(client: OAuthClientMetadata): OAuthClientInformationFull {
+    const uris = client.redirect_uris;
+    if (uris.length === 0 || uris.length > MAX_REDIRECT_URIS) {
+      throw new OAuthError(
+        OAuthErrorCode.InvalidClientMetadata,
+        `Register 1 to ${MAX_REDIRECT_URIS} redirect_uris`,
+      );
+    }
+    for (const uri of uris) {
+      if (!this.isAllowedRedirectUri(uri)) {
+        throw new OAuthError(
+          OAuthErrorCode.InvalidClientMetadata,
+          `redirect_uri not allowed: ${uri.slice(0, 200)}`,
+        );
+      }
+    }
+    const payload = { r: uris, n: client.client_name?.slice(0, 100), iat: this.#seconds() };
+    // Every client is public: PKCE protects the code, and a secret derived from a stateless id
+    // would protect nothing.
+    return this.#clientInfo(this.#sealer.seal('client', payload), payload);
   }
 
   /** Claude's and ChatGPT's hosted callbacks (and any configured extras) exactly, or any loopback port/path. */
@@ -166,18 +167,21 @@ export class TvOAuthProvider implements OAuthServerProvider {
     );
   }
 
-  async authorize(
-    client: OAuthClientInformationFull,
-    params: AuthorizationParams,
-    res: Response,
-  ): Promise<void> {
+  /** Show the sign-in page for a request whose client and redirect URI have been checked. */
+  authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): void {
     this.#checkResource(params.resource);
     if (params.codeChallenge.length < 43 || params.codeChallenge.length > 128) {
-      throw new InvalidRequestError('code_challenge must be an S256 challenge');
+      throw new OAuthError(
+        OAuthErrorCode.InvalidRequest,
+        'code_challenge must be an S256 challenge',
+      );
     }
     // The client compares `state` exactly, so a shortened one would fail after the user approved.
     if ((params.state?.length ?? 0) > MAX_STATE_CHARS) {
-      throw new InvalidRequestError(`state must be at most ${MAX_STATE_CHARS} characters`);
+      throw new OAuthError(
+        OAuthErrorCode.InvalidRequest,
+        `state must be at most ${MAX_STATE_CHARS} characters`,
+      );
     }
     const request: AuthorizationRequest = {
       cid: fingerprint(client.client_id),
@@ -192,7 +196,6 @@ export class TvOAuthProvider implements OAuthServerProvider {
       redirectUri: request.r,
       clientName: request.n,
     });
-    return Promise.resolve();
   }
 
   /** The pending authorization behind a sign-in form, or undefined if forged or expired. */
@@ -266,54 +269,48 @@ export class TvOAuthProvider implements OAuthServerProvider {
     return url.href;
   }
 
-  challengeForAuthorizationCode(
-    client: OAuthClientInformationFull,
-    authorizationCode: string,
-  ): Promise<string> {
-    return Promise.resolve(this.#openCode(client, authorizationCode).cc);
-  }
-
+  /** Swap a code for tokens. Only a successful exchange uses the code up. */
   exchangeAuthorizationCode(
     client: OAuthClientInformationFull,
     authorizationCode: string,
-    _codeVerifier?: string,
-    redirectUri?: string,
-    resource?: URL,
-  ): Promise<OAuthTokens> {
+    proof: { codeVerifier: string; redirectUri?: string; resource?: URL },
+  ): OAuthTokens {
     const code = this.#openCode(client, authorizationCode);
-    if (redirectUri !== undefined && redirectUri !== code.r) {
-      throw new InvalidGrantError('redirect_uri does not match the authorization request');
+    if (!matchesChallenge(proof.codeVerifier, code.cc)) {
+      throw invalidGrant('code_verifier does not match the challenge');
     }
-    this.#checkResource(resource);
+    if (proof.redirectUri !== undefined && proof.redirectUri !== code.r) {
+      throw invalidGrant('redirect_uri does not match the authorization request');
+    }
+    this.#checkResource(proof.resource);
     if (!this.#used.consume(code.jti, code.exp * 1000)) {
-      throw new InvalidGrantError('Authorization code has already been used');
+      throw invalidGrant('Authorization code has already been used');
     }
-    return Promise.resolve(this.#issueTokens(code.cid, client.client_name, code.sub));
+    return this.#issueTokens(code.cid, client.client_name, code.sub);
   }
 
   exchangeRefreshToken(
     client: OAuthClientInformationFull,
     refreshToken: string,
-    _scopes?: string[],
     resource?: URL,
-  ): Promise<OAuthTokens> {
+  ): OAuthTokens {
     const parsed = RefreshPayload.safeParse(this.#sealer.open('refresh', refreshToken));
-    if (!parsed.success) throw new InvalidGrantError('Invalid refresh token');
+    if (!parsed.success) throw invalidGrant('Invalid refresh token');
     const token = parsed.data;
-    if (token.exp <= this.#seconds()) throw new InvalidGrantError('Refresh token has expired');
+    if (token.exp <= this.#seconds()) throw invalidGrant('Refresh token has expired');
     if (token.cid !== fingerprint(client.client_id)) {
-      throw new InvalidGrantError('Refresh token was issued to another client');
+      throw invalidGrant('Refresh token was issued to another client');
     }
     this.#checkResource(resource);
 
     // Removing the account from ALLOWED_USERS ends its sign-in at the next refresh.
     if (!this.#isAllowed(token.sub)) {
       auditAuth(this.#logger, 'not_allowed', { client: token.cid });
-      throw new InvalidGrantError('This account is not allowed on this server');
+      throw invalidGrant('This account is not allowed on this server');
     }
 
     auditAuth(this.#logger, 'refresh', { client: token.cid });
-    return Promise.resolve(this.#issueTokens(token.cid, client.client_name, token.sub));
+    return this.#issueTokens(token.cid, client.client_name, token.sub);
   }
 
   /** The session carried by a valid access token for this resource, or undefined. */
@@ -332,20 +329,6 @@ export class TvOAuthProvider implements OAuthServerProvider {
     if (!parsed.success) return undefined;
     const { cid, n } = parsed.data;
     return { id: cid, ...(n === undefined ? {} : { name: n }) };
-  }
-
-  verifyAccessToken(token: string): Promise<AuthInfo> {
-    const parsed = AccessPayload.safeParse(this.#sealer.open('access', token));
-    if (!parsed.success || parsed.data.exp <= this.#seconds()) {
-      throw new InvalidTokenError('Invalid or expired access token');
-    }
-    return Promise.resolve({
-      token,
-      clientId: parsed.data.cid,
-      scopes: [],
-      expiresAt: parsed.data.exp,
-      resource: new URL(this.#resource),
-    });
   }
 
   #issueTokens(cid: string, name: string | undefined, sub: string): OAuthTokens {
@@ -372,12 +355,12 @@ export class TvOAuthProvider implements OAuthServerProvider {
 
   #openCode(client: OAuthClientInformationFull, sealed: string): z.infer<typeof CodePayload> {
     const parsed = CodePayload.safeParse(this.#sealer.open('code', sealed));
-    if (!parsed.success) throw new InvalidGrantError('Invalid authorization code');
+    if (!parsed.success) throw invalidGrant('Invalid authorization code');
     if (parsed.data.exp <= this.#seconds()) {
-      throw new InvalidGrantError('Authorization code has expired');
+      throw invalidGrant('Authorization code has expired');
     }
     if (parsed.data.cid !== fingerprint(client.client_id)) {
-      throw new InvalidGrantError('Authorization code was issued to another client');
+      throw invalidGrant('Authorization code was issued to another client');
     }
     return parsed.data;
   }
@@ -393,11 +376,15 @@ export class TvOAuthProvider implements OAuthServerProvider {
     const sameOrigin =
       resource.origin === ours.origin && resource.search === '' && resource.hash === '';
     if (!sameOrigin || (path !== '' && path !== ours.pathname)) {
-      throw new InvalidTargetError(`This server only issues tokens for ${this.#resource}`);
+      throw new OAuthError(
+        OAuthErrorCode.InvalidTarget,
+        `This server only issues tokens for ${this.#resource}`,
+      );
     }
   }
 
-  #client(clientId: string): OAuthClientInformationFull | undefined {
+  /** The client behind an id we issued, or undefined if it's forged or no longer allowed. */
+  getClient(clientId: string): OAuthClientInformationFull | undefined {
     const parsed = ClientPayload.safeParse(this.#sealer.open('client', clientId));
     if (!parsed.success) return undefined;
     // A client registered with a redirect URI that's since been removed from config can't be used.
@@ -420,4 +407,13 @@ export class TvOAuthProvider implements OAuthServerProvider {
   #seconds(): number {
     return Math.floor(this.#now() / 1000);
   }
+}
+
+const invalidGrant = (message: string) => new OAuthError(OAuthErrorCode.InvalidGrant, message);
+
+/** PKCE (RFC 7636) S256: whoever holds the verifier made the authorization request. */
+function matchesChallenge(verifier: string, challenge: string): boolean {
+  const actual = Buffer.from(createHash('sha256').update(verifier).digest('base64url'));
+  const expected = Buffer.from(challenge);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
