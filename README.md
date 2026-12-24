@@ -22,9 +22,9 @@ data). It speaks the Streamable HTTP transport on a single URL, `/mcp`. Every to
 | `recommendations`  | Titles like a given movie or series.                                                            |
 | `list_providers`   | Streaming services available in a country, with ids.                                            |
 | `list_genres`      | Movie or TV genres, with ids.                                                                   |
-| `person`           | A person's short bio, what they're known for and a trimmed filmography.                         |
+| `person`           | A person's short bio, what they're known for and their work, or only what is on your services.  |
 | `whats_on`         | What's on UK TV now, at a time or in a window (e.g. films this evening), by channel or genre.   |
-| `channel_schedule` | One channel's schedule for a day, by name or number.                                            |
+| `channel_schedule` | One channel's schedule for a day, by name or number, in pages from midnight or a given time.    |
 | `find_on_tv`       | Upcoming live TV airings of a title in the next 7 days, by TMDb id or title.                    |
 | `list_channels`    | Sky channels and numbers in a region, and the region names.                                     |
 
@@ -40,7 +40,8 @@ no TMDb images, so the live TV tools look up each matched title (cached, best ef
 Defaults: country `GB`, language `en-GB`, times in `Europe/London`, Sky region East Midlands HD.
 Each tool takes overrides.
 
-**My services.** `trending`, `recommendations` and `search` take `my_services: true` to keep only
+**My services.** `trending`, `recommendations`, `search` and `person` ("what can I watch with Tom
+Hanks in it?") take `my_services: true` to keep only
 titles on the main UK streaming apps (subscription, free or with ads) or airing on UK free-to-air
 TV in the next 7 days, and say where each one is; `services: ["Netflix", ...]` narrows that to
 named apps. The apps are `MY_SERVICES` in `src/tools/myServices.ts` (TMDb GB provider ids) and the
