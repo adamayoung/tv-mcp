@@ -80,7 +80,7 @@ export const discoverTools: ToolModule = {
           'ad-funded availability; set include_paid for rent and buy too. Not for where one ' +
           'known title streams: use where_to_watch for that.' +
           IMAGES_NOTE,
-        inputSchema: {
+        inputSchema: z.object({
           providers: z
             .array(nameOrId)
             .min(1)
@@ -117,7 +117,7 @@ export const discoverTools: ToolModule = {
             .describe('Also count titles only available to rent or buy on the service.'),
           page: pageInput,
           language: languageInput,
-        },
+        }),
         annotations: READ_ONLY,
       },
       (args) =>
@@ -216,7 +216,7 @@ export const discoverTools: ToolModule = {
           "only what is watchable in the UK. For what's popular on one streaming service use " +
           'browse_provider; for live TV use whats_on.' +
           IMAGES_NOTE,
-        inputSchema: {
+        inputSchema: z.object({
           type: z
             .enum(['all', 'movie', 'tv'])
             .default('all')
@@ -225,7 +225,7 @@ export const discoverTools: ToolModule = {
           ...myServicesInputs,
           page: pageInput,
           language: languageInput,
-        },
+        }),
         annotations: READ_ONLY,
       },
       (input) =>
@@ -292,13 +292,13 @@ export const discoverTools: ToolModule = {
           'best rated first (titles in both lists lead; obscure ones are left out). Use for ' +
           '"something like Severance" or "films like Arrival". Get the id from search first.' +
           IMAGES_NOTE,
-        inputSchema: {
+        inputSchema: z.object({
           id: tmdbIdInput,
           type: mediaTypeInput,
           ...myServicesInputs,
           page: pageInput,
           language: languageInput,
-        },
+        }),
         annotations: READ_ONLY,
       },
       (input) =>

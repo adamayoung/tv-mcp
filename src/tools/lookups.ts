@@ -18,7 +18,7 @@ export const lookupTools: ToolModule = {
           'Streaming services TMDb tracks in a country (default GB), with ids, most prominent ' +
           'first. Other tools accept service names directly ("Netflix", "Prime", "Disney+", ' +
           '"iPlayer"), so call this only to see what exists or when a name was not recognised.',
-        inputSchema: {
+        inputSchema: z.object({
           type: z
             .enum(['movie', 'tv', 'both'])
             .default('both')
@@ -38,7 +38,7 @@ export const lookupTools: ToolModule = {
             .default(30)
             .describe('Services per page (default 30, most prominent first).'),
           page: z.number().int().min(1).max(20).default(1).describe('Results page, from 1.'),
-        },
+        }),
         annotations: READ_ONLY,
       },
       ({ type, region, query, limit, page }) =>
@@ -86,7 +86,7 @@ export const lookupTools: ToolModule = {
           'TMDb genres for movies or for TV, with ids. Other tools accept genre names directly ' +
           '(e.g. "Science Fiction", "Comedy"), so call this only to see what exists. Movie and ' +
           'TV genres differ: TV has "Sci-Fi & Fantasy" where movies have "Science Fiction".',
-        inputSchema: { type: mediaTypeInput, language: languageInput },
+        inputSchema: z.object({ type: mediaTypeInput, language: languageInput }),
         annotations: READ_ONLY,
       },
       ({ type, language }) =>

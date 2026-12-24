@@ -192,7 +192,7 @@ export const liveTvTools: ToolModule = {
           '(e.g. at "18:00", until "23:59", kind "film" for films this evening). For one ' +
           "channel's whole day use channel_schedule; for when one title is on use find_on_tv." +
           IMAGES_NOTE,
-        inputSchema: {
+        inputSchema: z.object({
           at: z
             .string()
             .max(40)
@@ -245,7 +245,7 @@ export const liveTvTools: ToolModule = {
             .default(25)
             .describe('Airings per page (default 25).'),
           page: z.number().int().min(1).max(50).default(1).describe('Results page, from 1.'),
-        },
+        }),
         annotations: READ_ONLY,
       },
       (input) =>
@@ -388,7 +388,7 @@ export const liveTvTools: ToolModule = {
           '"Channel 4") or number ("101"); use list_channels to see them. For every channel at ' +
           'once use whats_on.' +
           IMAGES_NOTE,
-        inputSchema: {
+        inputSchema: z.object({
           channel: z
             .string()
             .min(1)
@@ -407,7 +407,7 @@ export const liveTvTools: ToolModule = {
             .boolean()
             .default(false)
             .describe("true: include each programme's description (bigger results)."),
-        },
+        }),
         annotations: READ_ONLY,
       },
       (input) =>
@@ -454,7 +454,7 @@ export const liveTvTools: ToolModule = {
           'type (from search) for an exact match; query matches guide titles, which Sky ' +
           'sometimes shortens. For streaming, use where_to_watch.' +
           IMAGES_NOTE,
-        inputSchema: {
+        inputSchema: z.object({
           tmdb_id: z
             .number()
             .int()
@@ -498,7 +498,7 @@ export const liveTvTools: ToolModule = {
             .max(50)
             .default(20)
             .describe('Most airings to return (default 20).'),
-        },
+        }),
         annotations: READ_ONLY,
       },
       (input) =>
@@ -572,7 +572,7 @@ export const liveTvTools: ToolModule = {
           'themselves. Sky names are short and regional ("BBC One EMidHD", "SkySp PL HD"), so ' +
           "use this to find a channel's exact name or number. Other live-TV tools already " +
           'accept loose names such as "BBC One".',
-        inputSchema: {
+        inputSchema: z.object({
           tv_region: tvRegionInput,
           type: channelTypeInput,
           query: z
@@ -596,7 +596,7 @@ export const liveTvTools: ToolModule = {
             .default(100)
             .describe('Channels per page (default 100).'),
           page: z.number().int().min(1).max(20).default(1).describe('Results page, from 1.'),
-        },
+        }),
         annotations: READ_ONLY,
       },
       (input) =>

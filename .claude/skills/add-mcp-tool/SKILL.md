@@ -51,7 +51,7 @@ server.registerTool(
     description:
       'What it returns. Use for "example question?", "another one?". ' +
       'Not for <neighbouring case> (use <sibling_tool>).',
-    inputSchema: { type: mediaTypeInput, region: regionInput, page: pageInput },
+    inputSchema: z.object({ type: mediaTypeInput, region: regionInput, page: pageInput }),
     annotations: READ_ONLY,
   },
   (args) =>

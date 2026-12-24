@@ -128,7 +128,7 @@ export const personTools: ToolModule = {
           'notable work (top 20 by TMDb votes, with role). Use for "what has Florence Pugh been ' +
           'in?" or "who is Denis Villeneuve?". Get the id from search with type person first.' +
           IMAGES_NOTE,
-        inputSchema: { id: tmdbIdInput, language: languageInput },
+        inputSchema: z.object({ id: tmdbIdInput, language: languageInput }),
         annotations: READ_ONLY,
       },
       ({ id: personId, language }) =>
