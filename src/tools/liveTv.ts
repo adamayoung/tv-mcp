@@ -77,6 +77,14 @@ function freshness(view: EpgView): { asOf: string; stale?: true; note?: string }
     : { asOf: view.asOf };
 }
 
+/**
+ * Airings on a default page of whats_on and channel_schedule. An airing with its title's images
+ * is about 560 bytes, so 15 stay under the 10 KB page budget even when every one is matched.
+ */
+const GRID_PAGE = 15;
+/** find_on_tv's default: its airings always carry a description, about 760 bytes each. */
+const FOUND_PAGE = 12;
+
 function pageOf<T>(items: T[], limit: number, page: number) {
   const totalPages = Math.max(1, Math.ceil(items.length / limit));
   return {
@@ -244,8 +252,8 @@ export const liveTvTools: ToolModule = {
             .int()
             .min(1)
             .max(100)
-            .default(25)
-            .describe('Airings per page (default 25).'),
+            .default(GRID_PAGE)
+            .describe(`Airings per page (default ${GRID_PAGE}).`),
           page: z.number().int().min(1).max(50).default(1).describe('Results page, from 1.'),
         }),
         annotations: READ_ONLY,
@@ -386,7 +394,7 @@ export const liveTvTools: ToolModule = {
         title: 'Channel schedule',
         description:
           "One channel's TV guide for a day (UK time), from the Sky guide. Use for \"what's on " +
-          'BBC Two tonight?", "Film4 schedule tomorrow". Channels go by name ("BBC One", ' +
+          'BBC Two tonight?" (date "tonight"), "Film4 schedule tomorrow". Channels go by name ("BBC One", ' +
           '"Channel 4") or number ("101"); use list_channels to see them. For every channel at ' +
           'once use whats_on.' +
           IMAGES_NOTE,
@@ -404,14 +412,26 @@ export const liveTvTools: ToolModule = {
             .optional()
             .describe(
               'Day: "today" (the default), "tomorrow", a weekday ("friday"), a date ("25 ' +
-                'december", "boxing day", yyyy-MM-dd), or any time whats_on takes ("friday 20:00" ' +
-                'means Friday).',
+                'december", "boxing day", yyyy-MM-dd). The list starts at midnight, or at a time ' +
+                'given with the day in any form whats_on takes ("tonight", "friday 20:00", ' +
+                '"tomorrow evening").',
             ),
           tv_region: tvRegionInput,
           details: z
             .boolean()
             .default(false)
             .describe("true: include each programme's description (bigger results)."),
+          limit: z
+            .number()
+            .int()
+            .min(1)
+            .max(100)
+            .default(GRID_PAGE)
+            .describe(
+              `Airings per page (default ${GRID_PAGE}), from the start of the day. A day is ` +
+                "often 2 pages, and over 100 airings on a children's channel: see totalPages.",
+            ),
+          page: z.number().int().min(1).max(50).default(1).describe('Results page, from 1.'),
         }),
         annotations: READ_ONLY,
       },
@@ -428,13 +448,17 @@ export const liveTvTools: ToolModule = {
             );
           }
           if (!view.dates.includes(date)) throw new EpgError('invalid', coverage(view).text);
-          const from = londonMidnight(date) / 1000;
           const to = londonMidnight(nextDate(date)) / 1000;
+          // A time with the day ("tonight", "friday 20:00") starts the list there, so an evening
+          // is page 1 and not the end of page 2.
+          const asked = parseWhen(input.date ?? 'today', context.now()) ?? 0;
+          const from = Math.max(londonMidnight(date), Math.min(asked, to * 1000 - 1)) / 1000;
           const airings = view
             .schedule(channel.sid)
             .filter((p) => p.start < to && p.end > from)
             .map((p) => view.airing(p, channel, input.details));
-          const pictured = await withImages(context, airings);
+          const paged = pageOf(airings, input.limit, input.page);
+          const pictured = await withImages(context, paged.items);
           return jsonResult(
             {
               channel: channel.name,
@@ -442,10 +466,13 @@ export const liveTvTools: ToolModule = {
               region: region.name,
               date: isoDate(date),
               airings: pictured.airings,
+              page: paged.page,
+              totalPages: paged.totalPages,
+              total: paged.total,
               images: pictured.images,
               ...freshness(view),
             },
-            { count: airings.length, tmdbCalls: pictured.tmdbCalls },
+            { count: paged.items.length, tmdbCalls: pictured.tmdbCalls },
           );
         }),
     );
@@ -502,8 +529,10 @@ export const liveTvTools: ToolModule = {
             .int()
             .min(1)
             .max(50)
-            .default(20)
-            .describe('Most airings to return (default 20).'),
+            .default(FOUND_PAGE)
+            .describe(
+              `Most airings to return (default ${FOUND_PAGE}); total says how many there are.`,
+            ),
         }),
         annotations: READ_ONLY,
       },

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { JUSTWATCH_ATTRIBUTION } from '../../src/tmdb/urls.js';
 import { fixture } from '../fixtures/index.js';
 import { audits, connect, expectNoSecrets, textOf } from './harness.js';
 
@@ -27,6 +28,20 @@ interface PersonResult {
   filmography: Credit[];
   tmdbUrl: string;
 }
+
+/** Every distinct film and series Tom Hanks is credited on in the fixture. */
+const TITLES = (() => {
+  const { combined_credits: credits } = fixture('tmdb/person-31') as {
+    combined_credits: Record<'cast' | 'crew', { id: number; media_type: string }[]>;
+  };
+  const seen = new Map<string, { type: string; id: number }>();
+  for (const credit of [...credits.cast, ...credits.crew]) {
+    seen.set(`${credit.media_type}:${credit.id}`, { type: credit.media_type, id: credit.id });
+  }
+  return [...seen.values()];
+})();
+/** Their work: every title but the one talk-show guest spot. */
+const WORKS = TITLES.length - 1;
 
 describe('person', () => {
   it('returns a short bio, what they are known for and a trimmed filmography', async () => {
@@ -85,6 +100,87 @@ describe('person', () => {
     expect(JSON.stringify(data).length).toBeLessThan(10_000);
     expect(audits(lines)[0]?.details).toEqual({ count: 20, tmdbCalls: 1 });
     expectNoSecrets([...lines, JSON.stringify(result)]);
+  });
+
+  it('keeps only the work on my services, saying where, for "what can I watch with them in"', async () => {
+    const { call, tmdb, lines } = await connect();
+    tmdb.state.fixtures.set('GET /3/person/31', fixture('tmdb/person-31'));
+    // Forrest Gump (13) on Netflix, Toy Story (862) on Disney+, the rest rent-only or abroad.
+    const gb: Record<number, unknown> = {
+      13: { flatrate: [{ provider_id: 8 }] },
+      862: { flatrate: [{ provider_id: 337 }], rent: [{ provider_id: 2 }] },
+      497: { rent: [{ provider_id: 2 }] },
+    };
+    for (const { type, id } of TITLES) {
+      tmdb.state.fixtures.set(`GET /3/${type}/${id}/watch/providers`, { results: {} });
+    }
+    for (const [id, country] of Object.entries(gb)) {
+      tmdb.state.fixtures.set(`GET /3/movie/${id}/watch/providers`, {
+        results: { GB: country, US: { flatrate: [{ provider_id: 8 }] } },
+      });
+    }
+
+    const result = await call('person', { id: 31, my_services: true });
+    expect(result.isError).toBeFalsy();
+    const data = result.structuredContent as PersonResult & Record<string, unknown>;
+    expect(data.filmography.map((c) => [c.title, (c as { on?: string[] }).on])).toEqual([
+      ['Forrest Gump', ['Netflix']],
+      ['Toy Story', ['Disney+']],
+    ]);
+    expect(data.filmography[0]).toMatchObject({ role: 'Forrest Gump', year: 1994 });
+    expect(data).toMatchObject({
+      myServices: true,
+      scanned: WORKS,
+      attribution: JUSTWATCH_ATTRIBUTION,
+    });
+    // Known for is who they are, whatever is streaming.
+    expect(data.knownFor).toHaveLength(5);
+    expect(tmdb.state.requests.filter((r) => r.includes('/watch/providers'))).toHaveLength(WORKS);
+    expect(audits(lines)[0]?.details).toMatchObject({ count: 2 });
+    expect(JSON.stringify(audits(lines))).not.toContain('Netflix');
+
+    // A repeat is served from cache.
+    const before = tmdb.state.requests.length;
+    await call('person', { id: 31, my_services: true });
+    expect(tmdb.state.requests).toHaveLength(before);
+    expectNoSecrets([...lines, JSON.stringify(result)]);
+  });
+
+  it('filters to named services, and says so when nothing is on them', async () => {
+    const { call, tmdb } = await connect();
+    tmdb.state.fixtures.set('GET /3/person/31', fixture('tmdb/person-31'));
+    const { providers } = fixture('tmdb/gb-providers-2026-12') as {
+      providers: { id: number; name: string }[];
+    };
+    const list = {
+      results: providers.map((p, i) => ({
+        provider_id: p.id,
+        provider_name: p.name,
+        display_priority: i,
+      })),
+    };
+    tmdb.state.fixtures.set('GET /3/watch/providers/movie', list);
+    tmdb.state.fixtures.set('GET /3/watch/providers/tv', list);
+    for (const { type, id } of TITLES) {
+      tmdb.state.fixtures.set(`GET /3/${type}/${id}/watch/providers`, {
+        results: { GB: { flatrate: [{ provider_id: 8 }] } },
+      });
+    }
+    const netflix = await call('person', { id: 31, services: ['Netflix'] });
+    const onNetflix = netflix.structuredContent as PersonResult & Record<string, unknown>;
+    expect(onNetflix.services).toEqual(['Netflix']);
+    expect(onNetflix.filmography).toHaveLength(20);
+
+    const iplayer = await call('person', { id: 31, services: ['iPlayer'] });
+    const onIplayer = iplayer.structuredContent as PersonResult & Record<string, unknown>;
+    expect(onIplayer.filmography).toEqual([]);
+    expect(onIplayer.note).toMatch(
+      new RegExp(`None of their ${WORKS} best-known titles is on BBC iPlayer`),
+    );
+
+    const bad = await call('person', { id: 31, services: ['Netflicks Plus Ultra'] });
+    expect(bad.isError).toBe(true);
+    expect(textOf(bad)).toMatch(/No streaming service called/);
   });
 
   it('serves a repeat from cache and caches per language', async () => {

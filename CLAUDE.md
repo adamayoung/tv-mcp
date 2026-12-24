@@ -51,7 +51,10 @@ Node 22 and 24, and builds and starts the Docker image. `deploy.yml` pushes
    null when TMDb has none (the one exception to "omit, never null"), and a result with them
    carries one `images` block (`imagesBlock()`: base URL and sizes from TMDb's /configuration,
    `src/tools/images.ts`). Airings use the `Airing` shape (`src/epg/types.ts`), plus the image
-   fields of their TMDb match. A page of results should stay under 10 KB.
+   fields of their TMDb match. A page of results stays under 10 KB as compact JSON:
+   `jsonResult()` shortens overviews, descriptions and the bio when one would pass it
+   (`fitToBudget()`, `src/tools/result.ts`), and never drops a row or an image field. Default
+   page sizes are set to fit: 15 airings in whats_on and channel_schedule, 12 in find_on_tv.
 5. **JustWatch attribution.** Any result with watch-provider data carries
    `attribution: JUSTWATCH_ATTRIBUTION` (`src/tmdb/urls.ts`). TMDb's terms require it.
 6. **EPG gotchas.** `channelNumber` is an opaque string (radio `"0101"` is not TV `"101"`); use

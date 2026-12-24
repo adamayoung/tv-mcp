@@ -136,4 +136,38 @@ describe('search', () => {
     expect(textOf(result)).not.toMatch(/secret upstream text/);
     expect(lines.join('\n')).not.toMatch(/star/);
   });
+
+  it('keeps a full page of 20 long-blurbed titles under 10 KB by shortening the blurbs', async () => {
+    const { call, tmdb } = await connect();
+    const overview =
+      'Eight-year-old Kevin McCallister makes the most of the situation after his family ' +
+      'unwittingly leaves him behind when they go on Christmas vacation. When thieves try to ' +
+      'break into his home, he puts up a fight like no other.';
+    tmdb.state.fixtures.set('GET /3/search/multi', {
+      page: 1,
+      total_pages: 4,
+      total_results: 80,
+      results: Array.from({ length: 20 }, (_, i) => ({
+        id: 1_000_000 + i,
+        media_type: 'movie',
+        title: `A Fairly Long Film Title, Part ${i}`,
+        release_date: '2026-06-01',
+        overview,
+        vote_average: 7.456,
+        vote_count: 13444,
+        poster_path: '/onTSipZ8R3bliBdKfPtsDuHTdlL.jpg',
+        backdrop_path: '/ih2xVgeMS8R5WUetYE8Mr9hVTlB.jpg',
+      })),
+    });
+    const result = await call('search', { query: 'a fairly long film title' });
+    const data = result.structuredContent as { results: Record<string, string>[] };
+    expect(JSON.stringify(data).length).toBeLessThanOrEqual(10_000);
+    expect(data.results).toHaveLength(20);
+    for (const row of data.results) {
+      expect(row.overview?.length).toBeGreaterThan(80);
+      expect(row.overview?.length).toBeLessThan(200);
+      expect(row.posterUrl).toBe('https://image.tmdb.org/t/p/w342/onTSipZ8R3bliBdKfPtsDuHTdlL.jpg');
+      expect(row.backdropPath).toBe('/ih2xVgeMS8R5WUetYE8Mr9hVTlB.jpg');
+    }
+  });
 });

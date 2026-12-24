@@ -86,8 +86,8 @@ export const searchTools: ToolModule = {
           'me about Dune" (then title_details) or "what has Florence Pugh been in?" (then ' +
           'person). Set type to narrow the search, and year to pick between remakes. Set ' +
           'my_services to keep only the titles found that are watchable in the UK (people are ' +
-          "left out). It matches titles by name, not by who is in them: for an actor's films " +
-          'use person.' +
+          'left out). It matches titles by name, not by who is in them: for "what can I watch ' +
+          'with Tom Hanks in it?" use person with my_services.' +
           IMAGES_NOTE,
         inputSchema: z.object({
           query: z.string().trim().min(1).max(200).describe('What to search for, e.g. "dune".'),

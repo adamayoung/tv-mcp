@@ -24,6 +24,8 @@ import {
   PROFILE_URL_SIZE,
   IMAGES_NOTE,
 } from './images.js';
+import { JUSTWATCH_ATTRIBUTION } from '../tmdb/urls.js';
+import { type Availability, availability, myServicesInputs, serviceSet } from './myServices.js';
 import type { ToolModule } from './types.js';
 
 const Credit = ListItem.extend({
@@ -61,6 +63,8 @@ const HOSTED_EPISODES = 4;
 const KNOWN_FOR = 5;
 const FILMOGRAPHY = 20;
 const BIO_CHARS = 600;
+/** How far down their work (by votes) a services filter looks for FILMOGRAPHY titles. */
+const SERVICES_SCAN = 60;
 
 interface FilmographyEntry {
   id: number;
@@ -71,6 +75,9 @@ interface FilmographyEntry {
   posterPath: string | null;
   backdropPath: string | null;
   posterUrl: string | null;
+  /** With a services filter: the services carrying it, and its next free-to-air airing. */
+  on?: string[];
+  onTv?: Availability['onTv'];
 }
 
 interface Work {
@@ -126,12 +133,14 @@ export const personTools: ToolModule = {
         description:
           "An actor's or film-maker's short bio, what they're best known for and their most " +
           'notable work (top 20 by TMDb votes, with role). Use for "what has Florence Pugh been ' +
-          'in?" or "who is Denis Villeneuve?". Get the id from search with type person first.' +
+          'in?" or "who is Denis Villeneuve?". Set my_services (or services) for "what can I ' +
+          'watch with Tom Hanks in it?": the work listed is then only what is watchable in the ' +
+          'UK, each saying where. Get the id from search with type person first.' +
           IMAGES_NOTE,
-        inputSchema: z.object({ id: tmdbIdInput, language: languageInput }),
+        inputSchema: z.object({ id: tmdbIdInput, language: languageInput, ...myServicesInputs }),
         annotations: READ_ONLY,
       },
-      ({ id: personId, language }) =>
+      ({ id: personId, language, ...filter }) =>
         runTool(context, 'person', async () => {
           const lang = language ?? context.defaults.language;
           const result = await cached(context, 'details', `person:${personId}:${lang}`, async () =>
@@ -155,15 +164,56 @@ export const personTools: ToolModule = {
           const knownFor: Title[] = works(main.length > 0 ? main : credits.cast)
             .slice(0, KNOWN_FOR)
             .map((work) => titleSummary(work.item, work.type));
-          const filmography: FilmographyEntry[] = works([...credits.cast, ...credits.crew])
-            .slice(0, FILMOGRAPHY)
-            .map((work) => ({
-              id: work.item.id,
-              type: work.type,
-              ...titleAndYear(work.item, work.type),
-              ...(work.roles.length === 0 ? {} : { role: work.roles.join('; ') }),
-              ...titleImages(work.item),
-            }));
+          const entry = (work: Work): FilmographyEntry => ({
+            id: work.item.id,
+            type: work.type,
+            ...titleAndYear(work.item, work.type),
+            ...(work.roles.length === 0 ? {} : { role: work.roles.join('; ') }),
+            ...titleImages(work.item),
+          });
+          const all = works([...credits.cast, ...credits.crew]);
+          const region = context.defaults.region;
+          const set = await serviceSet(context, filter, 'all', region);
+          let filmography: FilmographyEntry[];
+          let filtered: Record<string, unknown> = {};
+          let calls = tmdbCalls(result) + images.tmdbCalls;
+          if (set === undefined) {
+            filmography = all.slice(0, FILMOGRAPHY).map(entry);
+          } else {
+            // Their best-known work first: check that for the services, and keep what is on them.
+            const scanned = all.slice(0, SERVICES_SCAN);
+            const titles = scanned.map((work) => titleSummary(work.item, work.type));
+            const checked = await availability(context, titles, set, region);
+            calls += set.tmdbCalls + checked.tmdbCalls;
+            filmography = [];
+            scanned.forEach((work, i) => {
+              const title = titles[i];
+              const where = title === undefined ? undefined : checked.found.get(title);
+              if (where !== undefined && filmography.length < FILMOGRAPHY) {
+                filmography.push({ ...entry(work), ...where });
+              }
+            });
+            const notes: string[] = [];
+            if (filmography.length === 0) {
+              notes.push(
+                `None of their ${scanned.length} best-known titles is on ` +
+                  `${set.mine ? 'the main UK services or free-to-air TV' : set.label.join(', ')}.`,
+              );
+            }
+            if (checked.unchecked > 0) {
+              notes.push(
+                `Streaming services could not be checked for ${checked.unchecked} of the ` +
+                  'titles, so some may be missing. Try again in a minute.',
+              );
+            }
+            if (checked.liveTvUnavailable) notes.push('Live TV data is unavailable right now.');
+            filtered = {
+              ...(set.mine ? { myServices: true } : { services: set.label }),
+              scanned: scanned.length,
+              ...(notes.length === 0 ? {} : { note: notes.join(' ') }),
+              attribution: JUSTWATCH_ATTRIBUTION,
+            };
+          }
           const born = isoDate(person.birthday);
           const died = isoDate(person.deathday);
           const place = person.place_of_birth?.trim();
@@ -181,11 +231,12 @@ export const personTools: ToolModule = {
               profileUrl: imageUrl(person.profile_path, PROFILE_URL_SIZE),
               knownFor,
               filmography,
+              ...filtered,
               images: imagesBlock(images.sizes),
               tmdbUrl: tmdbUrl('person', person.id),
               asOf: asOf(result),
             },
-            { count: filmography.length, tmdbCalls: tmdbCalls(result) + images.tmdbCalls },
+            { count: filmography.length, tmdbCalls: calls },
           );
         }),
     );

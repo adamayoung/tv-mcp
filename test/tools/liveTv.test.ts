@@ -240,8 +240,8 @@ describe('whats_on', () => {
       });
     }
     const { result, data } = await call('whats_on', args);
-    expect(rows(data)).toHaveLength(25);
-    expect(rows(data).filter((r) => r.posterUrl !== undefined).length).toBeGreaterThan(10);
+    expect(rows(data)).toHaveLength(15);
+    expect(rows(data).filter((r) => r.posterUrl !== undefined).length).toBeGreaterThan(6);
     expect(JSON.stringify(result.structuredContent).length).toBeLessThan(10_000);
   });
 
@@ -377,11 +377,34 @@ describe('channel_schedule', () => {
     const airings = rows(data);
     // The programme running over midnight is included; the day ends at the next midnight.
     expect(airings[0]?.start).toBe('2026-12-08T23:30:00+00:00');
-    expect(airings.at(-1)?.title).toBe('MOTD: UEFA Champions League');
-    expect(airings.map((a) => a.title)).toContain('EastEnders');
+    // A day comes in pages of 15 airings.
+    expect(airings).toHaveLength(15);
+    expect(data).toMatchObject({ page: 1, totalPages: 2, total: 25 });
+    const rest = await call('channel_schedule', { channel: 'BBC One', page: 2 });
+    expect(rows(rest.data)).toHaveLength(10);
+    expect(rows(rest.data).at(-1)?.title).toBe('MOTD: UEFA Champions League');
+    expect([...airings, ...rows(rest.data)].map((a) => a.title)).toContain('EastEnders');
     expect(airings[0]).not.toHaveProperty('description');
     expect(JSON.stringify(data).length).toBeLessThan(10_000);
     expectNoSecrets([...lines, JSON.stringify(result)]);
+  });
+
+  it('starts the list at a time given with the day, so an evening is page 1', async () => {
+    const { call } = await setup();
+    const evening = await call('channel_schedule', { channel: 'BBC One', date: 'tonight' });
+    const airings = rows(evening.data);
+    // What is on at 18:00 leads; nothing that ended before it is listed.
+    const text = (value: unknown) => String(value);
+    expect(airings.every((a) => text(a.end) > '2026-12-09T18:00')).toBe(true);
+    expect(text(airings[0]?.start) <= '2026-12-09T18:00:00+00:00').toBe(true);
+    expect(airings.at(-1)?.title).toBe('MOTD: UEFA Champions League');
+    expect(evening.data).toMatchObject({ date: '2026-12-09', page: 1, totalPages: 1 });
+    const timed = await call('channel_schedule', { channel: 'BBC One', date: 'tomorrow 20:00' });
+    expect(text(rows(timed.data)[0]?.end) > '2026-12-10T20:00').toBe(true);
+    expect(timed.data.date).toBe('2026-12-10');
+    const small = await call('channel_schedule', { channel: 'BBC One', limit: 5, page: 2 });
+    expect(rows(small.data)).toHaveLength(5);
+    expect(small.data).toMatchObject({ page: 2, totalPages: 5, total: 25 });
   });
 
   it('takes tomorrow, weekdays and numbers', async () => {
