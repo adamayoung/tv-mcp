@@ -195,7 +195,11 @@ class SmokeAuth implements OAuthClientProvider {
 }
 
 async function connect(): Promise<Client> {
-  const client = new Client({ name: 'tv-mcp-smoke', version: '0.0.0' });
+  // As a current client does: use the newest protocol revision the server speaks.
+  const client = new Client(
+    { name: 'tv-mcp-smoke', version: '0.0.0' },
+    { versionNegotiation: { mode: 'auto' } },
+  );
   if (accessToken !== '') {
     await client.connect(
       new StreamableHTTPClientTransport(url, {
@@ -240,7 +244,9 @@ async function main() {
       const { tools } = await client.listTools();
       const registered = new Set(tools.map((t) => t.name));
       const planned = new Set(CASES.map(([name]) => name));
-      out(`\nserver at ${url.origin} exposes ${tools.length} tools:`);
+      out(
+        `\nserver at ${url.origin} (${client.getNegotiatedProtocolVersion()}) exposes ${tools.length} tools:`,
+      );
       for (const t of tools) {
         const readOnly = t.annotations?.readOnlyHint === true;
         if (!readOnly) failures += 1;

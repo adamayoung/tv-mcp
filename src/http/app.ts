@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
+import {
+  NodeStreamableHTTPServerTransport,
+  toNodeHandler,
+  toWebRequest,
+} from '@modelcontextprotocol/node';
+import { createMcpHandler, isLegacyRequest, type McpServer } from '@modelcontextprotocol/server';
 import { hostHeaderValidation } from '@modelcontextprotocol/express';
 import express, {
   type ErrorRequestHandler,
@@ -144,20 +149,11 @@ export function createApp(config: Config, deps: AppDependencies): Express {
         client,
       };
 
-      // Stateless: a fresh server + transport per request, so tokens never outlive it.
-      const server = createMcpServer(context, toolModules, { limiter: callLimiter });
-      const transport = new NodeStreamableHTTPServerTransport({
-        sessionIdGenerator: undefined,
-        enableJsonResponse: true,
-      });
-      res.on('close', () => {
-        void transport.close();
-        void server.close();
-      });
-
+      // Stateless: a fresh server per request, so tokens never outlive it.
+      const createServer = () => createMcpServer(context, toolModules, { limiter: callLimiter });
       try {
-        await server.connect(transport);
-        await transport.handleRequest(req, res, req.body);
+        if (await isInitializeEra(req)) await serveInitializeEra(createServer(), req, res);
+        else await servePerRequestEra(createServer, requestLogger, req, res);
       } catch (error) {
         requestLogger.error('mcp request failed', { error });
         if (!res.headersSent) sendJsonRpcError(res, 500, -32603, 'Internal server error');
@@ -187,6 +183,42 @@ export function createApp(config: Config, deps: AppDependencies): Express {
   app.use(onError);
 
   return app;
+}
+
+/**
+ * True for clients on protocol revisions up to 2025-11-25, which open with `initialize`. Later
+ * ones describe themselves in every request. No parsed body means it wasn't JSON (or was empty):
+ * the older transport answers those.
+ */
+async function isInitializeEra(req: Request): Promise<boolean> {
+  const body: unknown = req.body;
+  return body === undefined || (await isLegacyRequest(await toWebRequest(req, body), body));
+}
+
+/** Our own transport rather than the SDK handler's fallback, which would answer as SSE, not JSON. */
+async function serveInitializeEra(server: McpServer, req: Request, res: Response): Promise<void> {
+  const transport = new NodeStreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    enableJsonResponse: true,
+  });
+  res.on('close', () => {
+    void transport.close();
+    void server.close();
+  });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, req.body);
+}
+
+/** Protocol revision 2026-07-28. The SDK handler closes the server when the exchange ends. */
+async function servePerRequestEra(
+  createServer: () => McpServer,
+  logger: Logger,
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const onerror = (error: Error) => logger.warn('mcp request refused', { error });
+  const handler = createMcpHandler(createServer, { legacy: 'reject', onerror });
+  await toNodeHandler(handler, { onerror })(req, res, req.body);
 }
 
 function httpStatusOf(error: unknown): number | undefined {
